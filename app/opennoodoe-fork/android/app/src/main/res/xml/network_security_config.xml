@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Everything over https, except the street closures of the city of Granada: its web only works over http (its https certificate
+     is broken, 4-dic). The worst a forged answer can do is a false warning or a detour; nothing from it goes to the bike. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">movilidadgranada.com</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,46 @@
+# Material de Kymco/Noodoe (APK oficial y su decompilado): solo análisis local, no se redistribuye.
+analisis/apk-oficial/
+analisis/decompilado/
+# Clones de repositorios ajenos (tienen su propio git)
+referencias/
+# Capturas, pruebas con la moto y transcripciones: llevan datos personales y de la pantalla. Solo locales.
+analisis/capturas/
+analisis/pruebas/
+analisis/transcripcion/
+analisis/jadx.log
+# APK de entrega y compilación
+entregas/
+app/opennoodoe-fork/android/build/
+app/opennoodoe-fork/android/app/build/
+app/opennoodoe-fork/android/local.properties
+app/opennoodoe-fork/android/.gradle/
+app/opennoodoe-fork/android/app/libs/
+__pycache__/
+# BRouter: programa, mapas .rd5, extractos y teselas de OSM se descargan aparte
+brouter/brouter-*.zip
+brouter/prog/
+brouter/segments4/
+brouter/tiles-cache/
+brouter/server.log
+brouter/osm/*.json
+brouter/osm/*.pbf
+brouter/osm/roads-tiles/
+brouter/osm/roads-tiles-teruel/
+brouter/pbf2roads/*.class
+# Repositorio privado aparte (.git-privado, ./privado.sh): notas, documentación interna y recursos de prueba con rutas personales
+.git-privado/
+privado.sh
+CLAUDE.md
+memory.md
+notas/
+analisis/backup-fork-completo-mapa3.tar.gz
+analisis/build-debug.log
+analisis/historial-ibdoe-*.bundle
+brouter/genesc.py
+brouter/rutas/
+app/opennoodoe-fork/android/app/src/main/res/raw/route_test.gpx
+app/opennoodoe-fork/android/app/src/main/res/raw/sim2_*.gpx
+app/opennoodoe-fork/android/app/src/main/res/raw/nav_frame_*.jpg
+app/opennoodoe-fork/android/app/src/main/res/raw/map_test_480.png
+app/opennoodoe-fork/android/app/src/test/resources/route_pc.gpx
+sim.log

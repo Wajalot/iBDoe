@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- iBDoe: the colours of the iBDoe logo on a night background -->
+    <color name="ibdoe_night">#0B1220</color>
+    <color name="ibdoe_cyan">#00A9FF</color>
+    <color name="ibdoe_magenta">#FF04E1</color>
+</resources>
