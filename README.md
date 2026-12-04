@@ -8,6 +8,17 @@ Proyecto personal e independiente: no tiene relación con Kymco ni con Noodoe.
 OpenNoodoe. Routes are computed offline on the phone with BRouter; turn-by-turn info and map pictures go to the display
 with the stock protocol over Bluetooth SPP.*
 
+## Agradecimientos
+
+iBDoe no existiría sin el trabajo de **[@SerialSniffyHeck3r](https://github.com/SerialSniffyHeck3r)** (Veritas Studio):
+su [OpenNoodoe](https://github.com/SerialSniffyHeck3r/OpenNoodoe), la app libre con la que empezó todo esto, y su
+investigación y documentación del protocolo de la pantalla, que publicó para que otros pudiéramos seguir. También es el
+autor de [NewDoe](https://github.com/SerialSniffyHeck3r/noodoe_cfw), un firmware alternativo para la Noodoe.
+¡Muchas gracias, y buenas rutas!
+
+*Huge thanks to [@SerialSniffyHeck3r](https://github.com/SerialSniffyHeck3r) for OpenNoodoe, for opening up the Noodoe
+protocol and for sharing all that research. This app is built on top of your work. Ride safe!*
+
 ## Qué hace
 
 - Rutas calculadas en el móvil, sin conexión, con [BRouter](https://github.com/abrensch/brouter) (perfil de coche
