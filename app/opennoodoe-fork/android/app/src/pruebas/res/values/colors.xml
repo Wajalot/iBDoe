@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- iBDoe Pruebas: the same logo on orange, so it is not mistaken for iBDoe on the home screen -->
+    <color name="pruebas_icon_bg">#FFFF8C1A</color>
+</resources>
