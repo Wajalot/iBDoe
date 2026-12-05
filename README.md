@@ -40,8 +40,11 @@ nunca envía actualizaciones de firmware, borrados de fábrica ni escrituras de 
 
 ```bash
 cd app/opennoodoe-fork/android      # con local.properties: sdk.dir=<ruta del SDK de Android>
-JAVA_HOME=<JDK 21> gradle assembleDebug testDebugUnitTest   # Gradle 8.x; JDK 25 no sirve para Gradle 8
+JAVA_HOME=<JDK 21> gradle assembleNormalDebug testNormalDebugUnitTest   # Gradle 8.x; JDK 25 no sirve para Gradle 8
 ```
+
+La variante `pruebas` (`assemblePruebasDebug`) es una app aparte, «iBDoe Pruebas», para probar la pantalla con la moto
+parada y grabarla con la cámara; se instala junto a iBDoe.
 
 No vienen en el repositorio y hay que ponerlos aparte:
 - `app/opennoodoe-fork/android/app/libs/brouter-1.7.10-ro.jar`, de BRouter 1.7.10;

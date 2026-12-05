@@ -354,7 +354,7 @@ final class NavMap {
 
         /** Pixels from the anchor to the farthest corner (what has to be drawn). The display keeps its old 360. */
         double reachPx() {
-            if (free == null) return 360;
+            if (free == null && w == SIZE && h == SIZE) return 360;
             double r = 0;
             for (float x : new float[]{0, w}) for (float y : new float[]{0, h}) r = Math.max(r, Math.hypot(x - ax, y - ay));
             return r + 20;
@@ -396,8 +396,13 @@ final class NavMap {
     private static final int[] ROAD_FILL = {0xFFFBE3A1, 0xFFFFF6D8, 0xFFFFFFFF, 0xFFFFFFFF};
 
     static void drawRoads(Canvas c, Roads roads, View v) {
+        drawRoads(c, roads, v, 3, true);
+    }
+
+    /** maxClass: draw only road classes up to this one (0 main roads .. 3 service/pedestrian); smooth = anti-aliased lines. */
+    static void drawRoads(Canvas c, Roads roads, View v, int maxClass, boolean smooth) {
         double reach = v.reachPx() * v.mpp; // metres from the centre covered by the image (corner of the square)
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint p = new Paint(smooth ? Paint.ANTI_ALIAS_FLAG : 0);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
@@ -406,6 +411,7 @@ final class NavMap {
         for (int i = 0; i < roads.wayCount(); i++) {
             if (roads.maxE[i] < v.ce - reach || roads.minE[i] > v.ce + reach
                     || roads.maxN[i] < v.cn - reach || roads.minN[i] > v.cn + reach) continue;
+            if (roads.cls[i] > maxClass) continue;
             if (roads.cls[i] == 3 && v.mpp > 1.5) continue; // zoomed out: no service/pedestrian ways (clutter, and bigger JPEG)
             Path path = paths[roads.cls[i]];
             for (int k = roads.start[i]; k < roads.start[i + 1]; k++) {
@@ -1095,6 +1101,125 @@ final class NavMap {
         p.setStyle(Paint.Style.FILL);
         p.setColor(0xFFFFFFFF);
         c.drawText(t, width / 2f, y, p);
+        return bmp;
+    }
+
+    /* ---------- Page 1 while riding (5-dic): the trip (D) far from the turn, a small map (B) close to it. See Page1. ---------- */
+
+    /**
+     * Page 1, map step: a small heading-up map, size x size, with the rider low in the picture so the road ahead fills it.
+     * Outside the rounded square (or the circle, round = true) the picture is transparent. smooth = false draws with flat
+     * colours (no anti-aliasing) so the PNG stays small. lost = the planned route is drawn thin and grey (recalculating).
+     */
+    static Bitmap renderMini(Route r, Roads roads, double s, double[] pos, double heading, double mpp, int size,
+            boolean round, boolean smooth, boolean lost) {
+        float ax = size / 2f, ay = size * Page1.RIDER_Y;
+        View v = new View(pos[0], pos[1], heading, mpp, size, size, ax, ay, null);
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Path frame = new Path();
+        if (round) frame.addCircle(size / 2f, size / 2f, size / 2f - 1, Path.Direction.CW);
+        else frame.addRoundRect(new android.graphics.RectF(1, 1, size - 1, size - 1), 18, 18, Path.Direction.CW);
+        c.save();
+        c.clipPath(frame);
+        c.drawColor(0xFFEFEBE0);
+        if (roads != null) drawRoads(c, roads, v, mpp > 2.5 ? 1 : 3, smooth); // zoomed out: main roads only
+        Paint p = new Paint(smooth ? Paint.ANTI_ALIAS_FLAG : 0);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        double[] here = r.pointAt(s);
+        int i = r.indexAt(s);
+        p.setColor(0xFFB8B2A6);
+        p.setStrokeWidth(7);
+        c.drawPath(path(r, v, 0, i, new double[]{r.e[0], r.n[0]}, here), p);
+        Path ahead = path(r, v, i + 1, r.e.length - 1, here, null);
+        if (lost) {
+            p.setStrokeWidth(6);
+            c.drawPath(ahead, p);
+        } else {
+            p.setColor(0xFF7A3E00);
+            p.setStrokeWidth(14);
+            c.drawPath(ahead, p);
+            p.setColor(0xFFFF8C1A);
+            p.setStrokeWidth(10);
+            c.drawPath(ahead, p);
+        }
+        // the destination, when it is in the picture
+        float[] end = v.toPx(r.e[r.e.length - 1], r.n[r.n.length - 1]);
+        if (!lost && end[0] > -20 && end[0] < size + 20 && end[1] > -20 && end[1] < size + 20) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF8B0000);
+            c.drawCircle(end[0], end[1], 11, p);
+            p.setColor(Color.WHITE);
+            c.drawCircle(end[0], end[1], 5, p);
+        }
+        // the rider: a blue arrowhead pointing up (heading up), white outline
+        Path rider = new Path();
+        rider.moveTo(ax, ay - 15);
+        rider.lineTo(ax + 11, ay + 12);
+        rider.lineTo(ax, ay + 6);
+        rider.lineTo(ax - 11, ay + 12);
+        rider.close();
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFF1565C0);
+        c.drawPath(rider, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3);
+        p.setColor(Color.WHITE);
+        c.drawPath(rider, p);
+        c.restore();
+        p.setStrokeWidth(2);
+        p.setColor(0xFF8A8A8A);
+        c.drawPath(frame, p);
+        return bmp;
+    }
+
+    /**
+     * Page 1, trip step: what is left, arrival time and minutes, and the next manoeuvre small. size x size (designed at
+     * 265 and scaled), dark rounded square (or circle) with a transparent outside. The figure at the right of the display
+     * is still the distance to the next manoeuvre (the display draws it).
+     */
+    static Bitmap renderTrip(int size, boolean round, double remaining, String arrival, int minutes, int icon, int exit) {
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFF0B1220);
+        if (round) c.drawCircle(size / 2f, size / 2f, size / 2f - 1, p);
+        else c.drawRoundRect(new android.graphics.RectF(1, 1, size - 1, size - 1), 22, 22, p);
+        float k = size / 265f;
+        c.scale(k, k);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setFakeBoldText(true);
+        p.setColor(0xFFF07A2A);
+        p.setTextSize(17);
+        p.setLetterSpacing(0.12f);
+        c.drawText("QUEDAN", 132.5f, 44, p);
+        p.setLetterSpacing(0);
+        p.setColor(Color.WHITE);
+        p.setTextSize(50);
+        c.drawText(formatDistance(remaining), 132.5f, 98, p);
+        p.setFakeBoldText(false);
+        p.setColor(0xFF9FB3CC);
+        p.setTextSize(15);
+        c.drawText("LLEGADA", 72, 136, p);
+        c.drawText("TIEMPO", 193, 136, p);
+        p.setFakeBoldText(true);
+        p.setColor(Color.WHITE);
+        p.setTextSize(32);
+        c.drawText(arrival, 72, 172, p);
+        c.drawText(minutes + " min", 193, 172, p);
+        p.setColor(0xFF2A3550);
+        p.setStrokeWidth(2);
+        c.drawLine(28, 194, 237, 194, p);
+        if (icon >= 0) {
+            drawArrow(c, 70, 228, 40, icon, exit, 0xFF2F8FDC, 0);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setFakeBoldText(false);
+            p.setColor(0xFFCFE3FF);
+            p.setTextSize(18);
+            c.drawText("siguiente giro", 100, 235, p);
+        }
         return bmp;
     }
 

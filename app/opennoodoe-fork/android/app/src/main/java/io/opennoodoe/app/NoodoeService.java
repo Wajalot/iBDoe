@@ -112,6 +112,9 @@ public final class NoodoeService extends Service {
     }
 
     private final LocalBinder binder = new LocalBinder();
+    /** "iBDoe Pruebas" (flavor pruebas, 5-dic): a separate app for display tests. It never connects by itself, so it does not
+     *  fight iBDoe for the link; the rider connects by hand. */
+    static final boolean TEST_APP = "pruebas".equals(BuildConfig.FLAVOR);
     private final Set<Listener> listeners = new CopyOnWriteArraySet<>();
     private final ExecutorService commandExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
@@ -136,8 +139,8 @@ public final class NoodoeService extends Service {
     private volatile BluetoothSocket socket;
     private volatile InputStream input;
     private volatile OutputStream output;
-    private volatile boolean connected;
-    private volatile boolean framedProtocol;
+    volatile boolean connected;
+    volatile boolean framedProtocol;
     private volatile String state = "Idle";
     private volatile String deviceInfoText = "No device information";
     private volatile int sendIndex;
@@ -166,7 +169,7 @@ public final class NoodoeService extends Service {
     private int navigationFileId = 1;
     private volatile int foregroundCreation = -1;
     /** Navigation page shown on the display (1..4), 0 when not in navigation or unknown. */
-    private volatile int navPage;
+    volatile int navPage;
     private volatile int backgroundCreation = -1;
     private volatile int activeTransferTask = -1;
     private volatile int activeTransferType;
@@ -228,12 +231,7 @@ public final class NoodoeService extends Service {
                 .apply();
         navEnabled = false;
         createNotificationChannel();
-        if (Build.VERSION.SDK_INT >= 29) {
-            // only the Bluetooth type at start: "location" is added when a navigation with GPS begins (permission granted by then)
-            startForeground(NOTIFICATION_ID, buildNotification("Idle"), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(NOTIFICATION_ID, buildNotification("Idle"));
-        }
+        goForeground();
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
@@ -253,8 +251,30 @@ public final class NoodoeService extends Service {
                 + " service started; automatic SPP reconnect is enabled ===");
     }
 
+    private boolean inForeground;
+
+    /**
+     * Foreground with the Bluetooth type. Android 14+ refuses it without the Bluetooth permission; the test app only
+     * starts the service once it has it, and is merely bound before (the normal app is unchanged).
+     */
+    private void goForeground() {
+        if (inForeground) return;
+        if (TEST_APP && !hasBluetoothConnectPermission()) {
+            log("Foreground postponed: no Bluetooth permission yet");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            // only the Bluetooth type at start: "location" is added when a navigation with GPS begins (permission granted by then)
+            startForeground(NOTIFICATION_ID, buildNotification("Idle"), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification("Idle"));
+        }
+        inForeground = true;
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        goForeground();
         if (initialConnectionScheduled.compareAndSet(false, true)) {
             scheduler.schedule(() -> scheduleAutomaticConnection("service start"),
                     750, TimeUnit.MILLISECONDS);
@@ -626,7 +646,7 @@ public final class NoodoeService extends Service {
         });
     }
 
-    private volatile boolean navReplayRunning;
+    volatile boolean navReplayRunning;
 
     /**
      * Test 4: simulated drive along a fixed route, no GPS. Once per second sends 0x08 with the next manoeuvre's
@@ -936,7 +956,7 @@ public final class NoodoeService extends Service {
         thread.start();
     }
 
-    private volatile boolean fullTestRunning;
+    volatile boolean fullTestRunning;
 
     /**
      * Whole experiment in one go: 1) arrow, 2) map, 3) the 11 map variants, then closes the navigation.
@@ -1019,7 +1039,7 @@ public final class NoodoeService extends Service {
         if (voice != null && ttsReady) voice.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "ak550+");
     }
 
-    private void say(String text) {
+    void say(String text) {
         log("SAY: " + text);
         if (dryRun) return; // rehearsals are silent
         if (!isVoiceOn()) { setTransferStatus(text); return; }
@@ -1040,17 +1060,17 @@ public final class NoodoeService extends Service {
     }
 
     /* ---------- Guided test: every open question about the navigation screens in one run (~4 min) ---------- */
-    private volatile boolean guidedRunning;
+    volatile boolean guidedRunning;
     /** Rehearsal without the bike: every command goes through the policy but NOTHING is written to Bluetooth. */
-    private volatile boolean dryRun;
+    volatile boolean dryRun;
     private volatile boolean dryRunSim;
     private final AtomicInteger dryRunBlocked = new AtomicInteger();
     private final AtomicInteger dryRunSent = new AtomicInteger();
 
-    private interface GuidedAction { boolean run(); }
+    interface GuidedAction { boolean run(); }
 
     /** Runs one action on the command executor (where every socket write happens) and waits for it. */
-    private boolean onExecutor(String what, GuidedAction action, int timeoutSeconds) {
+    boolean onExecutor(String what, GuidedAction action, int timeoutSeconds) {
         java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         try {
@@ -1075,7 +1095,7 @@ public final class NoodoeService extends Service {
     }
 
     /** Uploads one file into the open navigation task; returns milliseconds or -1. */
-    private long guidedUpload(String what, ContentGenerator.GeneratedFile file, int fileId) {
+    long guidedUpload(String what, ContentGenerator.GeneratedFile file, int fileId) {
         long[] millis = {-1};
         onExecutor("upload " + what, () -> {
             long t0 = System.currentTimeMillis();
@@ -1089,17 +1109,19 @@ public final class NoodoeService extends Service {
         return millis[0];
     }
 
-    private boolean guidedSend(String label, Nav nav) {
+    boolean guidedSend(String label, Nav nav) {
         byte[] payload = nav.build();
         return onExecutor(label, () -> sendCommandDirect(0x08, CommandFrame.NOTIFY, payload, 0,
                 label + " | " + nav), 8);
     }
 
     /** Fields of one 0x08 update, with the defaults used in the guided test. */
-    private static final class Nav {
+    static final class Nav {
         int distance = 300, blocks = 1, icon = ReplayRoute.ICON_STRAIGHT_FAR;
         int nextTurn, currentRoad, nextRoad, summary, best, map2d, angle;
         int bestX = 240, bestY = 240, x2d = 240, y2d = 240;
+        /** X/Y of the junction picture (@27/@29): the stock app leaves them at 0; only the test app tries them. */
+        int jx, jy;
         boolean night, leftDriving, nearCamera;
         int speedLimit, speedUnit, cameraDistance, iconAfterTurn = 0xFF;
 
@@ -1110,13 +1132,14 @@ public final class NoodoeService extends Service {
             n.map2d = map2d; n.angle = angle; n.bestX = bestX; n.bestY = bestY; n.x2d = x2d; n.y2d = y2d;
             n.night = night; n.leftDriving = leftDriving; n.nearCamera = nearCamera; n.speedLimit = speedLimit;
             n.speedUnit = speedUnit; n.cameraDistance = cameraDistance; n.iconAfterTurn = iconAfterTurn;
+            n.jx = jx; n.jy = jy;
             return n;
         }
 
         byte[] build() {
             return CandidatePayloads.navigation(distance, blocks, icon, nextTurn, currentRoad, nextRoad, summary,
                     best, best == 0 ? 0 : bestX, best == 0 ? 0 : bestY,
-                    map2d, map2d == 0 ? 0 : x2d, map2d == 0 ? 0 : y2d, 0, 0,
+                    map2d, map2d == 0 ? 0 : x2d, map2d == 0 ? 0 : y2d, nextTurn == 0 ? 0 : jx, nextTurn == 0 ? 0 : jy,
                     leftDriving, night, speedLimit, speedUnit, nearCamera, cameraDistance, angle, iconAfterTurn);
         }
 
@@ -1127,7 +1150,8 @@ public final class NoodoeService extends Service {
                     + (night ? " night" : "") + (leftDriving ? " leftDriving" : "")
                     + (speedLimit > 0 ? " limit=" + speedLimit + (speedUnit == 1 ? "mph" : "kmh") : "")
                     + (nearCamera ? " camera@" + cameraDistance + "m" : "")
-                    + (iconAfterTurn != 0xFF ? " iconAfter=" + iconAfterTurn : "");
+                    + (iconAfterTurn != 0xFF ? " iconAfter=" + iconAfterTurn : "")
+                    + (nextTurn != 0 && (jx != 0 || jy != 0) ? " junctionXY=" + jx + "," + jy : "");
         }
     }
 
@@ -1136,7 +1160,7 @@ public final class NoodoeService extends Service {
         setTransferStatus("Paso " + id + ": " + text);
     }
 
-    private void hold(long millis) {
+    void hold(long millis) {
         if (dryRun) millis = Math.min(millis, 20);
         long end = SystemClock.elapsedRealtime() + millis;
         while (guidedRunning && (connected || dryRun) && SystemClock.elapsedRealtime() < end) sleep(10);
@@ -1193,7 +1217,7 @@ public final class NoodoeService extends Service {
     }
 
     /** `tick` (optional) runs about once a second while waiting: it keeps the navigation alive (without 0x08 updates the display left the navigation after ~10 s, 29-nov). */
-    private boolean waitForPage(int page, Runnable tick) {
+    boolean waitForPage(int page, Runnable tick) {
         if (dryRun) {
             log("DRYRUN page " + page + " assumed");
             return true;
@@ -1308,6 +1332,15 @@ public final class NoodoeService extends Service {
      * nothing is written to Bluetooth (sendCommandDirect returns before the socket). Pages are assumed, waits shortened,
      * no voice. Refuses while the display is connected. Ends with "DRYRUN END sent=N blocked=M".
      */
+    /** Another runner to rehearse (the test app): it must set guidedRunning/fullTestRunning while it runs, like the others. */
+    private volatile Runnable dryRunner;
+
+    void dryRun(Runnable runner) {
+        dryRunner = runner;
+        dryRunGuidedTest();
+        dryRunner = null;
+    }
+
     public void dryRunSimNav() {
         dryRunSim = true;
         dryRunGuidedTest();
@@ -1330,7 +1363,10 @@ public final class NoodoeService extends Service {
         dryRunSent.set(0);
         dryRun = true;
         log("DRYRUN start " + BuildConfig.VERSION_NAME + " (nothing is written to Bluetooth)");
-        if (dryRunLive) runLiveNav(null, dryPhoneOnly); else if (dryRunSim) runSimNav(); else runGuidedTest10();
+        Runnable other = dryRunner;
+        dryRunner = null;
+        if (other != null) other.run();
+        else if (dryRunLive) runLiveNav(null, dryPhoneOnly); else if (dryRunSim) runSimNav(); else runGuidedTest10();
         Thread watcher = new Thread(() -> {
             sleep(500);
             long deadline = SystemClock.elapsedRealtime() + 300_000;
@@ -1639,7 +1675,7 @@ public final class NoodoeService extends Service {
         thread.start();
     }
 
-    private boolean guidedDelete(String what, int fileId) {
+    boolean guidedDelete(String what, int fileId) {
         return onExecutor("delete " + what, () -> {
             byte[] payload = FileTransferPayloads.controlByFileId(navigationTaskId, FileTransferPayloads.DELETE,
                     nextNavigationTransferId(), fileId, 0, 0);
@@ -4074,7 +4110,7 @@ public final class NoodoeService extends Service {
 
 
     /** Keeps the CPU awake while navigating (with the phone in a pocket it would go to standby): up to 6 hours. */
-    private android.os.PowerManager.WakeLock acquireRunLock() {
+    android.os.PowerManager.WakeLock acquireRunLock() {
         try {
             android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
             android.os.PowerManager.WakeLock lock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ak550:run");
@@ -4087,11 +4123,11 @@ public final class NoodoeService extends Service {
         }
     }
 
-    private void sleepSim(long millis) {
+    void sleepSim(long millis) {
         sleep(dryRun ? 20 : millis);
     }
 
-    private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
+    static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int r;
@@ -4171,6 +4207,10 @@ public final class NoodoeService extends Service {
 
 
     private void scheduleAutomaticConnection(String reason) {
+        if (TEST_APP) {
+            log("Automatic connection skipped: test app, connect by hand (" + reason + ")");
+            return;
+        }
         if (userDisconnected) {
             log("Automatic connection skipped after manual disconnect (" + reason + ")");
             return;
@@ -4556,7 +4596,7 @@ public final class NoodoeService extends Service {
     private static final int BEGIN_NO_ANSWER = 10;
 
     /** NAV BEGIN asked again (3 times in all) when the rider does not answer on the display; a "no" there (another status) is not asked again. */
-    private boolean beginOnDisplay(String what) {
+    boolean beginOnDisplay(String what) {
         for (int attempt = 1; attempt <= 3; attempt++) {
             lastBeginStatus = -2;
             if (onExecutor(what, this::startNavigationSessionInternal, 28)) return true;
@@ -4569,7 +4609,7 @@ public final class NoodoeService extends Service {
         return false;
     }
 
-    private boolean startNavigationSessionInternal() {
+    boolean startNavigationSessionInternal() {
         if (navigationTaskId >= 0) {
             setTransferStatus("Navigation DATA task " + navigationTaskId + " is already active");
             return true;
@@ -4861,7 +4901,7 @@ public final class NoodoeService extends Service {
 
 
 
-    private void setTransferStatus(String value) {
+    void setTransferStatus(String value) {
         transferStatusText = value;
         log("TRANSFER: " + value);
         notifySnapshot();
@@ -5094,7 +5134,7 @@ public final class NoodoeService extends Service {
 
     private volatile NavRecorder navRec;
 
-    private void log(String message) {
+    void log(String message) {
         String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
                 .format(new Date()) + "  " + message;
         appendLogFile(line);
@@ -5211,14 +5251,15 @@ public final class NoodoeService extends Service {
     }
 
     private Notification buildNotification(String text) {
-        Intent activityIntent = new Intent(this, MainActivity.class);
+        Intent activityIntent = TEST_APP ? getPackageManager().getLaunchIntentForPackage(getPackageName())
+                : new Intent(this, MainActivity.class);
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, activityIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         return builder.setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentTitle(track != null ? "iBDoe · grabando recorrido" : "iBDoe")
+                .setContentTitle(TEST_APP ? "iBDoe Pruebas" : track != null ? "iBDoe · grabando recorrido" : "iBDoe")
                 .setContentText("Idle".equals(text) ? "En espera" : text)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
@@ -5290,7 +5331,7 @@ public final class NoodoeService extends Service {
         }
     }
 
-    private static void sleep(long milliseconds) {
+    static void sleep(long milliseconds) {
         try {
             Thread.sleep(milliseconds);
         } catch (InterruptedException error) {

@@ -1,0 +1,59 @@
+package io.opennoodoe.app;
+
+/**
+ * Page 1 of the display while riding (the stock firmware only allows page 1 on the move). Decided on 5-dic:
+ * far from the next manoeuvre the trip (remaining distance, arrival, minutes: "D"); from 500 m a small heading-up map
+ * ("B") that zooms in in three steps, so the turn is in the picture from the moment the map appears.
+ * The picture goes in the "junction" field (@7, 265 x 265 PNG); the street strips (@9, @11) stay as they are.
+ */
+final class Page1 {
+    private Page1() {}
+
+    static final int TRIP = 0, MAP_FAR = 1, MAP_MID = 2, MAP_NEAR = 3;
+    static final String[] NAMES = {"viaje", "mapa lejos", "mapa medio", "mapa cerca"};
+
+    /** Distance to the next manoeuvre where each step starts (metres). */
+    static final double TRIP_ABOVE = 500, MID_BELOW = 200, NEAR_BELOW = 100;
+
+    /** Side of the picture for the display (the stock junction picture). */
+    static final int SIZE = 265;
+    /** The rider sits low in the map: this share of the height is in front of the rider. */
+    static final float RIDER_Y = 0.78f;
+    /** Pixels in front of the rider where the turn should still show with the street it leads into. */
+    static final double TURN_PX = 160;
+
+    /**
+     * Metres per pixel of each map step: the turn at the start of the step is TURN_PX ahead of the rider
+     * (500 m / 160 px, 200 m / 160 px, 100 m / 160 px). Index = mode.
+     */
+    static final double[] MPP = {0, TRIP_ABOVE / TURN_PX, MID_BELOW / TURN_PX, NEAR_BELOW / TURN_PX};
+
+    /** Going back to a farther step needs the distance to pass the limit by this much (GPS noise around a limit). */
+    static final double HYSTERESIS = 25;
+    /** After passing a manoeuvre the map stays as it was for these metres, to see the exit taken. */
+    static final double KEEP_AFTER_TURN = 40;
+
+    /** The step for a distance to the next manoeuvre, without memory. */
+    static int plain(double toTurn) {
+        if (toTurn > TRIP_ABOVE) return TRIP;
+        if (toTurn > MID_BELOW) return MAP_FAR;
+        if (toTurn > NEAR_BELOW) return MAP_MID;
+        return MAP_NEAR;
+    }
+
+    /**
+     * The step to show now.
+     * @param toTurn    metres to the next manoeuvre (or to the destination)
+     * @param sinceTurn metres since the previous manoeuvre (a big number when there is none)
+     * @param prev      the step shown last time (-1: none yet)
+     * @param sameTurn  the next manoeuvre is the same one as last time (false after passing one or with a new route)
+     */
+    static int mode(double toTurn, double sinceTurn, int prev, boolean sameTurn) {
+        int m = plain(toTurn);
+        if (prev < 0) return m;
+        // just past a manoeuvre: keep the map a little longer (the next one may be far away)
+        if (sinceTurn < KEEP_AFTER_TURN && prev >= MAP_FAR) return Math.max(m, prev);
+        if (!sameTurn || m >= prev) return m;          // closer: at once
+        return Math.min(prev, plain(toTurn - HYSTERESIS)); // farther: only past the limit + HYSTERESIS
+    }
+}
