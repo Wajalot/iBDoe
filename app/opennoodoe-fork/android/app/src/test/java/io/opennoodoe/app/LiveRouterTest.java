@@ -116,4 +116,59 @@ public class LiveRouterTest {
         assertEquals(-30, LiveRouter.angleDiff(330, 0), 0.01);
         assertEquals(29 - 208 + 360 - 360, LiveRouter.angleDiff(29, 208), 0.01);
     }
+
+    /** A BRouter message row ending at local metres {east, north}, with these way tags. */
+    private static String row(double e, double n, String tags) {
+        long lon = Math.round((NoodoeService.ORIGIN_LON + e / NavMap.M_PER_DEG_LON) * 1e6), lat = Math.round((NoodoeService.ORIGIN_LAT + n / NavMap.M_PER_DEG_LAT) * 1e6);
+        return lon + "\t" + lat + "\t600\t0\t1000\t0\t0\t0\t0\t" + tags + "\t\t0\t0";
+    }
+
+    @Test public void theWaysOfARouteGiveItsRoundaboutsAndSpeedLimits() {
+        NavMap.Route r = routeOf(new double[][]{{0, 0}, {0, 100}, {3, 104}, {6, 106}, {6, 200}});
+        java.util.List<String> msgs = java.util.Arrays.asList(
+                "Longitude\tLatitude\tElevation\tDistance\tCostPerKm\tElevCost\tTurnCost\tNodeCost\tInitialCost\tWayTags\tNodeTags\tTime\tEnergy",
+                row(0, 100, "highway=secondary maxspeed=50"),
+                row(3, 104, "highway=secondary junction=roundabout"),
+                row(6, 106, "highway=secondary junction=circular maxspeed=30"),
+                row(6, 200, "highway=secondary oneway=yes"));
+        LiveRouter.Ways w = LiveRouter.waysOf(msgs, r);
+        assertEquals(1, w.rings.size());
+        assertEquals(100, w.rings.get(0)[0], 0.5);
+        assertEquals(r.cum[3], w.rings.get(0)[1], 0.5);
+        r.limits = w.limits;
+        assertEquals(50, r.limitAt(50));
+        assertEquals(0, r.limitAt(102));
+        assertEquals(30, r.limitAt(r.cum[3] - 1));
+        assertEquals(0, r.limitAt(150));
+    }
+
+    @Test public void aRoundaboutBRouterFoldedIsGivenBackWithItsExit() {
+        // 8-dic: a small roundabout (in at 100, out at 104) came as "slight right" 11 m after it
+        java.util.List<double[]> rings = java.util.Collections.singletonList(new double[]{100, 104});
+        int[][] turns = {{115, 30, 30, 0}, {400, 22, 21, 0}};
+        java.util.List<double[]> missing = LiveRouter.roundaboutsMissing(turns, rings, 600);
+        assertEquals(1, missing.size());
+        int[][] fine = {{100, 27, 27, 1}, {115, 30, 30, 0}, {400, 22, 21, 0}};   // the hints again with a short catching range
+        int[][] fixed = LiveRouter.withRoundabouts(turns, missing, fine);
+        assertEquals(2, fixed.length);
+        assertArrayEquals(new int[]{100, 27, 27, 1}, fixed[0]);
+        assertArrayEquals(new int[]{400, 22, 21, 0}, fixed[1]);
+        // the exit not known: left as it was (never a made-up exit)
+        assertArrayEquals(turns, LiveRouter.withRoundabouts(turns, missing, new int[][]{{115, 30, 30, 0}}));
+        // a roundabout BRouter did give, or one at the very start of the route: nothing to do
+        assertTrue(LiveRouter.roundaboutsMissing(new int[][]{{98, 27, 27, 2}}, rings, 600).isEmpty());
+        assertTrue(LiveRouter.roundaboutsMissing(turns, java.util.Collections.singletonList(new double[]{2, 20}), 600).isEmpty());
+    }
+
+    @Test public void limitsAndRoundaboutsMoveWithTheStub() {
+        NavMap.Route r = routeOf(new double[][]{{0, 20}, {0, 300}});
+        r.limits = new double[][]{{100, 50}, {280, 30}};
+        r.rings = new double[][]{{150, 160}};
+        NavMap.Route stub = routeOf(new double[][]{{0, 0}, {0, 20}});
+        NavMap.Route both = stub.concat(r);
+        assertEquals(20, both.total - r.total, 0.01);
+        assertEquals(50, both.limitAt(110));
+        assertEquals(30, both.limitAt(130));
+        assertEquals(170, both.ringNear(165, 10)[0], 0.01);
+    }
 }

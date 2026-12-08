@@ -1,5 +1,6 @@
 package io.opennoodoe.app;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -56,5 +57,54 @@ public class Page1Test {
             assertTrue("room for the street after the turn", ahead - px >= 40);
         }
         assertTrue("each step is closer", Page1.MPP[1] > Page1.MPP[2] && Page1.MPP[2] > Page1.MPP[3]);
+    }
+
+    @Test
+    public void theNumberOnTheLeftIsTheKilometresLeft() {
+        assertEquals(0, Page1.blocks(0));
+        assertEquals(0, Page1.blocks(999));
+        assertEquals(1, Page1.blocks(1000));
+        assertEquals(1, Page1.blocks(1499));
+        assertEquals(2, Page1.blocks(1500));
+        assertEquals(324, Page1.blocks(324_200));
+        assertEquals(65535, Page1.blocks(1e9)); // a u16 on the display
+    }
+
+    @Test
+    public void theRoundaboutShowsFrom100mUntilOutOfIt() {
+        int[][] turns = {{300, 24, 23, 0}, {1000, 27, 27, 2}, {1600, 22, 21, 0}};
+        assertEquals(-1, Page1.roundabout(turns, 1, 850, Double.NaN));   // 150 m before: still the map
+        assertEquals(1, Page1.roundabout(turns, 1, 900, Double.NaN));    // 100 m before
+        assertEquals(1, Page1.roundabout(turns, 2, 1050, Double.NaN));   // going round: exit 2 = 30 + 50 m
+        assertEquals(-1, Page1.roundabout(turns, 2, 1090, Double.NaN));  // out of it
+        assertEquals(1, Page1.roundabout(turns, 2, 1100, 1095));        // the ring known: until 10 m past where the route leaves it
+        assertEquals(-1, Page1.roundabout(turns, 2, 1110, 1095));
+        assertEquals(-1, Page1.roundabout(turns, 1, 299, Double.NaN));   // a plain turn is not a roundabout
+        assertEquals(-1, Page1.roundabout(turns, 3, 1700, Double.NaN));  // after the last turn
+        // after the roundabout the steps start again from the distance to the next manoeuvre
+        assertEquals(Page1.MAP_MID, Page1.mode(150, 60, Page1.ROUNDABOUT, false));
+        assertEquals(Page1.TRIP, Page1.mode(800, 60, Page1.ROUNDABOUT, false));
+    }
+
+    @Test
+    public void manoeuvresInAFewWords() {
+        assertEquals("a la derecha", Page1.shortText(24, 0));
+        assertEquals("ligeramente a la izquierda", Page1.shortText(28, 0));
+        assertEquals("rotonda, 2ª salida", Page1.shortText(27, 2));
+        assertEquals("cambio de sentido", Page1.shortText(40, 0));
+        assertEquals("destino", Page1.shortText(2, 0));
+        assertEquals("Mantente a la derecha", Page1.capital(Page1.shortText(19, 0)));
+    }
+
+    @Test
+    public void theExitsOfTheRoundaboutDrawing() {
+        assertArrayEquals(new double[]{90, 0, -90}, NavMap.roundaboutArms(2, Double.NaN), 0.01);  // not known: 90 degrees apart
+        assertArrayEquals(new double[]{90, 0, -90}, NavMap.roundaboutArms(1, 90), 0.01);          // first exit to the right
+        assertArrayEquals(new double[]{90, 0, -90}, NavMap.roundaboutArms(3, -90), 0.01);         // third, to the left
+        double[] a = NavMap.roundaboutArms(1, 45);                                                // first exit half right
+        assertEquals(45, a[0], 0.01);
+        for (int i = 1; i < a.length; i++) assertTrue("in order round the ring", a[i] < a[i - 1] && a[i] > -180);
+        double[] u = NavMap.roundaboutArms(4, 180);                // all the way round: drawn 20 degrees off the entry, not over it
+        assertEquals(-160, u[3], 0.01);
     }
 }

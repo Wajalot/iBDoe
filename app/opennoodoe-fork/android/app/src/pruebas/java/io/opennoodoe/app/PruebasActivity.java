@@ -33,7 +33,7 @@ import java.util.List;
  * iBDoe Pruebas (5-dic): display tests with the bike stopped, recorded with the camera. Separate from iBDoe (another
  * package), so the real app is not touched. Only one of the two may be connected to the display: this one never
  * connects by itself, and it asks to stop iBDoe first.
- * Rehearsal by adb (nothing goes to Bluetooth): --ez dryrun true [--ei parts 15]; --ez selfcheck true builds the pictures.
+ * Rehearsal by adb (nothing goes to Bluetooth): --ez dryrun true [--ei parts 7] (1 strips, 2 city, 4 fast); --ez selfcheck true builds the pictures.
  */
 public final class PruebasActivity extends Activity implements NoodoeService.Listener {
     private static final String IBDOE_PACKAGE = "io.opennoodoe.app.dev";
@@ -105,7 +105,12 @@ public final class PruebasActivity extends Activity implements NoodoeService.Lis
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
             @Override public void surfaceDestroyed(SurfaceHolder holder) { }
         });
-        page.addView(preview, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(220)));
+        // the camera draws 1280 x 720 (as the video), upright in a portrait screen: a box of 9:16 so the round display stays round
+        // (8-dic: at full width and 220 dp high it was stretched into an oval)
+        preview.getHolder().setFixedSize(1280, 720);
+        LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(dp(180), dp(320));
+        box.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        page.addView(preview, box);
         videoCheck = new CheckBox(this);
         videoCheck.setText("Grabar vídeo durante la prueba (apunta el móvil a la pantalla)");
         videoCheck.setTextColor(Ui.TEXT);
@@ -117,12 +122,11 @@ public final class PruebasActivity extends Activity implements NoodoeService.Lis
         tests.setPadding(dp(14), dp(12), dp(14), dp(14));
         tests.addView(Ui.text(this, "Con la moto parada, contacto puesto y conectada. La voz guía cada paso; elige «Sí» cuando la pantalla pregunte "
                 + "si quieres iniciar la navegación.", 14, Ui.TEXT, false));
-        tests.addView(spaced(Ui.button(this, "▶ PRUEBA COMPLETA (unos 13 min)", null, Ui.PRIMARY, v -> startTest(Page1Lab.ALL))));
+        tests.addView(spaced(Ui.button(this, "▶ PRUEBA COMPLETA (unos 12 min)", null, Ui.PRIMARY, v -> startTest(Page1Lab.ALL))));
         tests.addView(Ui.text(this, "Por partes:", 13, Ui.MUTED, false));
-        tests.addView(spaced(Ui.button(this, "1 · Tamaños, tiras y punto (2 min)", null, Ui.SECONDARY, v -> startTest(Page1Lab.SIZES))));
+        tests.addView(spaced(Ui.button(this, "1 · Tiras con regla, número de la izquierda y páginas 3 y 4 (4 min)", null, Ui.SECONDARY, v -> startTest(Page1Lab.STRIPS))));
         tests.addView(spaced(Ui.button(this, "2 · Ciudad, 43 km/h (5 min)", null, Ui.SECONDARY, v -> startTest(Page1Lab.CITY))));
         tests.addView(spaced(Ui.button(this, "3 · Rápido, 90 km/h (2,5 min)", null, Ui.SECONDARY, v -> startTest(Page1Lab.FAST))));
-        tests.addView(spaced(Ui.button(this, "4 · Imagen grande sin tiras (4 min)", null, Ui.SECONDARY, v -> startTest(Page1Lab.BIG))));
         tests.addView(spaced(Ui.button(this, "■ Parar la prueba", null, Ui.DANGER, v -> { run(NoodoeService::closeNavTest); ui.postDelayed(this::stopVideo, 3000); })));
         page.addView(tests);
 
@@ -177,9 +181,17 @@ public final class PruebasActivity extends Activity implements NoodoeService.Lis
         return v;
     }
 
-    /** adb rehearsals: --ez dryrun true [--ei parts N] (nothing to Bluetooth) or --ez selfcheck true (pictures only). */
+    /**
+     * adb rehearsals: --ez dryrun true [--ei parts N] (nothing to Bluetooth) or --ez selfcheck true (pictures only); --ez connect true
+     * is the button Conectar (before a delivery, at home: it must reach "SPP connecting" and fail with no bike there).
+     */
     private void handleRehearsal(Intent intent) {
         if (intent == null || service == null) return;
+        if (intent.getBooleanExtra("connect", false)) {
+            intent.removeExtra("connect");
+            run(NoodoeService::connectSaved);
+            return;
+        }
         if (intent.getBooleanExtra("dryrun", false)) {
             intent.removeExtra("dryrun");
             int parts = intent.getIntExtra("parts", Page1Lab.ALL);

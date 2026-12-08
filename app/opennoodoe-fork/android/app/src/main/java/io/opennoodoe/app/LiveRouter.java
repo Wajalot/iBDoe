@@ -32,6 +32,8 @@ final class LiveRouter {
         String note;
         /** What was done about closed streets (for the log), or null if there are none. */
         String closures;
+        /** Roundabouts BRouter had folded into another turn and were given back (for the log), or null. */
+        String roundabouts;
     }
 
     private final File profileDir, segmentDir;
@@ -164,7 +166,23 @@ final class LiveRouter {
             String gpx = new FormatGpx(rc).format(track);
             r.metres = track.distance;
             r.route = NavMap.Route.parseAt(gpx, originLat, originLon);
-            r.turns = mergeCloseTurns(turnsOf(gpx, r.route), r.route);
+            int[][] turns = turnsOf(gpx, r.route);
+            Ways ways = waysOf(track.aggregateMessages(), r.route);
+            r.route.limits = ways.limits;
+            r.route.rings = ways.rings.isEmpty() ? null : ways.rings.toArray(new double[0][]);
+            List<double[]> missing = roundaboutsMissing(turns, ways.rings, r.route.total);
+            if (!missing.isEmpty()) {
+                // BRouter folds a small roundabout into a slight turn just after it (8-dic: "slight right" for a first exit whose road
+                // joins another 10 m on; its 40 m catching range). Its voice hints again with a short range only to learn the exits.
+                rc.turnInstructionCatchingRange = 10;
+                track.processVoiceHints(rc);
+                int[][] fine = turnsOf(new FormatGpx(rc).format(track), r.route);
+                int before = turns.length;
+                turns = withRoundabouts(turns, missing, fine);
+                r.roundabouts = String.format(java.util.Locale.US, "roundabouts folded by BRouter: %d found, %d given back (turns %d -> %d)",
+                        missing.size(), countRoundabouts(turns) - countRoundabouts(turnsOf(gpx, r.route)), before, turns.length);
+            }
+            r.turns = mergeCloseTurns(turns, r.route);
         } catch (Throwable t) { // OutOfMemoryError included: the caller just keeps the old route
             r.error = String.valueOf(t);
         } finally {
@@ -295,6 +313,101 @@ final class LiveRouter {
         int[][] out = new int[turns.length][];
         for (int i = 0; i < turns.length; i++) out[i] = new int[]{turns[i][0] + by, turns[i][1], turns[i][2], turns[i][3]};
         return out;
+    }
+
+    /** What the ways of a route say: where it goes round a roundabout ({metres in, metres out}) and its OSM speed limits. */
+    static final class Ways {
+        final List<double[]> rings = new ArrayList<>();
+        double[][] limits;
+    }
+
+    private static final Pattern MAXSPEED = Pattern.compile("(?:^| )maxspeed=(\\d+)(?: |$)");
+
+    /**
+     * Reads BRouter's messages of a track (one row per stretch of the same way: lon and lat in millionths where it ends, ..., the way
+     * tags in column 9) against the route made from the same track: the stretches on a junction=roundabout|circular way and the
+     * maxspeed of each stretch.
+     */
+    static Ways waysOf(List<String> messages, NavMap.Route route) {
+        Ways w = new Ways();
+        if (messages == null || route == null) return w;
+        List<double[]> limits = new ArrayList<>();
+        int from = 0;
+        double prevEnd = 0, ringIn = -1;
+        boolean anyLimit = false;
+        for (String row : messages) {
+            String[] c = row.split("\t", -1);
+            if (c.length < 10) continue;
+            double lon, lat;
+            try { lon = Long.parseLong(c[0].trim()) / 1e6; lat = Long.parseLong(c[1].trim()) / 1e6; }
+            catch (NumberFormatException header) { continue; }
+            double e = (lon - route.lon0) * NavMap.M_PER_DEG_LON, n = (lat - route.lat0) * NavMap.M_PER_DEG_LAT;
+            int best = from;
+            double bd = Double.MAX_VALUE;
+            for (int i = from; i < route.e.length; i++) {
+                double d = Math.hypot(route.e[i] - e, route.n[i] - n);
+                if (d < bd) { bd = d; best = i; }
+                if (d < 1.0) break; // the stretch ends on a point of the track: that one
+            }
+            from = best;
+            double end = route.cum[best];
+            String tags = " " + c[9] + " ";
+            boolean ring = tags.contains(" junction=roundabout ") || tags.contains(" junction=circular ");
+            if (ring && ringIn < 0) ringIn = prevEnd;
+            if (!ring && ringIn >= 0) { w.rings.add(new double[]{ringIn, prevEnd}); ringIn = -1; }
+            Matcher m = MAXSPEED.matcher(c[9]);
+            int kmh = m.find() ? Integer.parseInt(m.group(1)) : 0;
+            if (kmh > 0) anyLimit = true;
+            limits.add(new double[]{end, kmh});
+            prevEnd = end;
+        }
+        if (ringIn >= 0) w.rings.add(new double[]{ringIn, prevEnd});
+        if (anyLimit) w.limits = limits.toArray(new double[0][]);
+        return w;
+    }
+
+    /** How close to a ring a roundabout turn has to be to be that ring's (metres). */
+    static final double RING_MARGIN = 25;
+
+    /** The roundabouts the route goes round with no roundabout turn of BRouter near them (not at the very start or end of the route). */
+    static List<double[]> roundaboutsMissing(int[][] turns, List<double[]> rings, double total) {
+        List<double[]> out = new ArrayList<>();
+        for (double[] ring : rings) {
+            if (ring[0] < 5 || ring[1] > total - 5) continue;
+            boolean has = false;
+            for (int[] t : turns) if (t[3] > 0 && t[0] >= ring[0] - RING_MARGIN && t[0] <= ring[1] + RING_MARGIN) { has = true; break; }
+            if (!has) out.add(ring);
+        }
+        return out;
+    }
+
+    /**
+     * Gives back the roundabouts BRouter folded: for each ring, the exit comes from `fine` (the hints worked out again with a short catching
+     * range); the first plain turn from 10 m before the ring to 40 m after it (the one the roundabout was folded into) gives way to "roundabout,
+     * exit N" where the ring starts. A ring whose exit is not known is left as it was: better a slight turn than a made-up exit.
+     */
+    static int[][] withRoundabouts(int[][] turns, List<double[]> missing, int[][] fine) {
+        List<int[]> out = new ArrayList<>(java.util.Arrays.asList(turns));
+        for (double[] ring : missing) {
+            int exit = 0;
+            for (int[] t : fine) if (t[3] > 0 && t[0] >= ring[0] - RING_MARGIN && t[0] <= ring[1] + RING_MARGIN) { exit = t[3]; break; }
+            if (exit == 0) continue;
+            for (int i = 0; i < out.size(); i++) {
+                int[] t = out.get(i);
+                if (t[3] == 0 && t[0] >= ring[0] - 10 && t[0] <= ring[1] + 40 && NavMap.shape(t[1])[0] != 4 && t[1] != 40 && t[1] != 42) { out.remove(i); break; }
+            }
+            int at = (int) Math.round(ring[0]);
+            int k = 0;
+            while (k < out.size() && out.get(k)[0] <= at) k++;
+            out.add(k, new int[]{at, 27, 27, exit});
+        }
+        return out.toArray(new int[0][]);
+    }
+
+    private static int countRoundabouts(int[][] turns) {
+        int n = 0;
+        for (int[] t : turns) if (t[3] > 0) n++;
+        return n;
     }
 
     /** Turn list of a BRouter GPX (timode=3): each <rtept> with a <turn> is matched to the nearest later route point. */

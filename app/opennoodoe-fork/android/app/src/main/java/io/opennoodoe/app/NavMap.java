@@ -75,6 +75,25 @@ final class NavMap {
             this.total = cum[cum.length - 1];
         }
 
+        /** OSM speed limits along the route (from BRouter): {metres where each stretch ends, km/h or 0 if not known}, in order; or null. */
+        double[][] limits;
+        /** Where the route goes round a roundabout (OSM junction=roundabout|circular, from BRouter): {metres in, metres out}; or null. */
+        double[][] rings;
+
+        /** The roundabout the route enters within `margin` metres of s ({metres in, metres out}), or null. */
+        double[] ringNear(double s, double margin) {
+            if (rings == null) return null;
+            for (double[] g : rings) if (Math.abs(g[0] - s) <= margin) return g;
+            return null;
+        }
+
+        /** The OSM speed limit at s metres of the route, in km/h; 0 if not known. */
+        int limitAt(double s) {
+            if (limits == null) return 0;
+            for (double[] l : limits) if (s <= l[0]) return (int) l[1];
+            return 0;
+        }
+
         /** The part of the route between s0 and s1 metres, same origin (so the road data still fits); its own distance starts at 0. */
         Route slice(double s0, double s1) {
             s0 = Math.max(0, s0); s1 = Math.min(total, s1);
@@ -112,7 +131,17 @@ final class NavMap {
                 nn[i] = i < e.length ? n[i] : b.n[i - e.length + skip];
                 if (i > 0) nc[i] = nc[i - 1] + Math.hypot(ne[i] - ne[i - 1], nn[i] - nn[i - 1]);
             }
-            return new Route(ne, nn, nc, lat0, lon0);
+            Route out = new Route(ne, nn, nc, lat0, lon0);
+            double by = out.total - b.total; // b's limits and roundabouts move by everything in front of it
+            if (b.limits != null) {
+                out.limits = new double[b.limits.length][];
+                for (int i = 0; i < b.limits.length; i++) out.limits[i] = new double[]{b.limits[i][0] + by, b.limits[i][1]};
+            }
+            if (b.rings != null) {
+                out.rings = new double[b.rings.length][];
+                for (int i = 0; i < b.rings.length; i++) out.rings[i] = new double[]{b.rings[i][0] + by, b.rings[i][1] + by};
+            }
+            return out;
         }
 
         /** Nearest point of the route to (pe, pn) among the parts at or after fromS - 5 m: {metres along the route, distance to it}. */
@@ -1220,6 +1249,362 @@ final class NavMap {
             p.setTextSize(18);
             c.drawText("siguiente giro", 100, 235, p);
         }
+        return bmp;
+    }
+
+    /* ---------- lite41 (8-dic): the four pages of the display as decided on the mock-up ---------- */
+
+    /** Colours of the pages: night blue of the cards, muted text, the route ahead in red, done in grey. */
+    static final int CARD = 0xFF0B1220, CARD_TEXT_MUTED = 0xFF9FB3CC, ROUTE_AHEAD = 0xFFE8452C, ROUTE_DONE = 0xFF9AA3AE, PAPER = 0xFFF3EFE6;
+
+    /** Height of the dark band of a street strip (the rest of the strip picture is transparent, so the centre shows through). */
+    static final int STRIP_BAND = 48;
+
+    /**
+     * A thin street strip for page 1: a dark band at the far edge of the strip picture (top = the top strip, @11, band at its top; the
+     * bottom strip, @9, band at its bottom) and transparent elsewhere: the display draws the strips over the centre picture (8-dic).
+     * The street big, `small` under it (or nothing), and a speed-limit sign on the right when limit > 0.
+     */
+    static Bitmap renderStrip(int width, int height, String street, String small, int limit, boolean top) {
+        Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int band = Math.min(height, STRIP_BAND);
+        float y0 = top ? 0 : height - band;
+        p.setColor(CARD);
+        c.drawRoundRect(new android.graphics.RectF(0, y0, width, y0 + band), 12, 12, p);
+        float right = width - 10;
+        if (limit > 0) { // the round sign: white, red ring, the number
+            float r = 16, cx = width - 10 - r, cy = y0 + band / 2f;
+            p.setColor(Color.WHITE);
+            c.drawCircle(cx, cy, r, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(4);
+            p.setColor(0xFFE53935);
+            c.drawCircle(cx, cy, r - 2, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF111111);
+            p.setFakeBoldText(true);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTextSize(limit >= 100 ? 12 : 15);
+            c.drawText(String.valueOf(limit), cx, cy + p.getTextSize() * 0.36f, p);
+            right = cx - r - 8;
+        }
+        if ((street == null || street.isEmpty()) && small != null && !small.isEmpty()) { street = small; small = null; } // no street: the small line goes up
+        boolean two = small != null && !small.isEmpty();
+        p.setTextAlign(Paint.Align.LEFT);
+        p.setFakeBoldText(true);
+        p.setColor(Color.WHITE);
+        String main = street == null || street.isEmpty() ? "—" : street;
+        main = fit(p, main, 21, 16, right - 12);
+        c.drawText(main, 12, two ? y0 + 23 : y0 + band / 2f + p.getTextSize() * 0.36f, p);
+        if (two) {
+            p.setFakeBoldText(false);
+            p.setColor(CARD_TEXT_MUTED);
+            c.drawText(fit(p, small, 13, 11, right - 12), 12, y0 + 40, p);
+        }
+        return bmp;
+    }
+
+    /**
+     * Page 1 far from the next manoeuvre (> 500 m): arrival, minutes, how much of the trip is done and what comes next (without its
+     * distance: the display shows it on the right; what is left of the trip is the number on the left). Dark rounded square, 265.
+     */
+    static Bitmap renderJourney(String arrival, int minutes, double done, int icon, int exit, String next) {
+        int size = 265;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFF0E1A2E);
+        c.drawRoundRect(new android.graphics.RectF(1, 1, size - 1, size - 1), 22, 22, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        p.setColor(CARD_TEXT_MUTED);
+        p.setTextSize(14);
+        p.setLetterSpacing(0.08f);
+        c.drawText("LLEGADA", 26, 76, p);
+        c.drawText("TIEMPO", 145, 76, p);
+        p.setLetterSpacing(0);
+        p.setColor(Color.WHITE);
+        p.setFakeBoldText(true);
+        p.setTextSize(38);
+        c.drawText(arrival, 24, 114, p);
+        c.drawText(fit(p, minutes + " min", 38, 26, 110), 143, 114, p);
+        p.setFakeBoldText(false);
+        float bx0 = 26, bx1 = 239, by = 134;
+        p.setColor(0xFF24344F);
+        c.drawRoundRect(new android.graphics.RectF(bx0, by, bx1, by + 7), 3.5f, 3.5f, p);
+        p.setColor(0xFF00A9FF);
+        float fx = bx0 + (float) (Math.max(0, Math.min(1, done)) * (bx1 - bx0));
+        if (fx > bx0 + 3) c.drawRoundRect(new android.graphics.RectF(bx0, by, fx, by + 7), 3.5f, 3.5f, p);
+        if (icon > 0) {
+            drawArrow(c, 44, 172, 34, icon, exit, 0xFF00A9FF, 0);
+            p.setColor(0xFFDCE6F2);
+            p.setTextSize(18);
+            c.drawText(fit(p, next == null ? "" : next, 18, 13, 175), 70, 179, p);
+        }
+        return bmp;
+    }
+
+    /**
+     * Page 1 from 100 m before a roundabout until out of it: the roundabout on a light rounded square, entering from the bottom, the
+     * way through it in blue and the exit number big. exitAngle = where the exit road goes, degrees clockwise from straight on
+     * (from the route itself; NaN = not known: the exits are spread evenly). The other roads are placed evenly between (not from OSM).
+     */
+    static Bitmap renderRoundabout(int exit, double exitAngle) {
+        int size = 265;
+        exit = Math.max(1, Math.min(9, exit));
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        android.graphics.RectF box = new android.graphics.RectF(1, 1, size - 1, size - 1);
+        Path frame = new Path();
+        frame.addRoundRect(box, 18, 18, Path.Direction.CW);
+        c.save();
+        c.clipPath(frame);
+        c.drawColor(PAPER);
+        float cx = 132, cy = 122, ring = 44;
+        double[] arms = roundaboutArms(exit, exitAngle);
+        // roads: the entry from the bottom, every exit, grey
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.BUTT);
+        p.setStrokeWidth(20);
+        p.setColor(0xFFC9CFD6);
+        c.drawLine(cx, size, cx, cy + ring, p);
+        for (double a : arms) {
+            double r = Math.toRadians(a);
+            c.drawLine((float) (cx + Math.sin(r) * ring), (float) (cy - Math.cos(r) * ring),
+                    (float) (cx + Math.sin(r) * 400), (float) (cy - Math.cos(r) * 400), p);
+        }
+        c.drawCircle(cx, cy, ring, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFDDE3D3);
+        c.drawCircle(cx, cy, ring - 12, p);
+        // the way through: up to the ring, round it anticlockwise (traffic on the right), out of the chosen exit
+        double out = arms[exit - 1];
+        double sweep = 180 - out; // clockwise-from-up angle goes down from 180 (the entry) to the exit
+        while (sweep < 20) sweep += 360;
+        while (sweep > 380) sweep -= 360;
+        Path way = new Path();
+        way.moveTo(cx, size + 5);
+        way.lineTo(cx, cy + ring);
+        way.arcTo(new android.graphics.RectF(cx - ring, cy - ring, cx + ring, cy + ring), 90, (float) -sweep, false);
+        double ro = Math.toRadians(out);
+        float tipX = (float) (cx + Math.sin(ro) * (ring + 62)), tipY = (float) (cy - Math.cos(ro) * (ring + 62));
+        float endX = (float) (cx + Math.sin(ro) * (ring + 44)), endY = (float) (cy - Math.cos(ro) * (ring + 44));
+        way.lineTo(endX, endY);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(11);
+        p.setColor(0xFF1565C0);
+        c.drawPath(way, p);
+        p.setStyle(Paint.Style.FILL);
+        float dx = (float) Math.sin(ro), dy = (float) -Math.cos(ro);
+        Path head = new Path();
+        head.moveTo(tipX, tipY);
+        head.lineTo(endX - dy * 15 - dx * 4, endY + dx * 15 - dy * 4);
+        head.lineTo(endX + dy * 15 - dx * 4, endY - dx * 15 - dy * 4);
+        head.close();
+        c.drawPath(head, p);
+        // the exit number, in a lower corner with no road (left first)
+        boolean leftFree = true, rightFree = true;
+        for (double a : arms) {
+            double n = ((a % 360) + 360) % 360;
+            if (n > 195 && n < 255) leftFree = false;
+            if (n > 105 && n < 165) rightFree = false;
+        }
+        boolean left = leftFree || !rightFree;
+        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        t.setTextAlign(left ? Paint.Align.LEFT : Paint.Align.RIGHT);
+        float tx = left ? 10 : size - 10;
+        t.setFakeBoldText(true);
+        for (int pass = 0; pass < 2; pass++) {
+            t.setStyle(pass == 0 ? Paint.Style.STROKE : Paint.Style.FILL);
+            t.setStrokeWidth(6);
+            t.setColor(pass == 0 ? PAPER : CARD);
+            t.setTextSize(56);
+            c.drawText(exit + "ª", tx, 190, t);
+            t.setTextSize(19);
+            c.drawText("salida", tx + (left ? 2 : -2), 212, t);
+        }
+        c.restore();
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2);
+        p.setColor(0xFF8A8A8A);
+        c.drawPath(frame, p);
+        return bmp;
+    }
+
+    /**
+     * Where the exits of a roundabout are, degrees clockwise from straight on (entry at 180): exit `exit` at exitAngle, the ones before
+     * it evenly between the entry and it (anticlockwise ring), and one more after it when there is room. NaN: 90, 0, -90... evenly.
+     */
+    static double[] roundaboutArms(int exit, double exitAngle) {
+        double arc; // from the entry (180) down to the chosen exit
+        if (Double.isNaN(exitAngle)) arc = exit <= 3 ? 90.0 * exit : 360.0 * exit / (exit + 1);
+        else {
+            double a = ((exitAngle + 180) % 360 + 360) % 360 - 180; // (-180, 180]
+            arc = 180 - a;
+            if (arc < 20) arc += 360;
+            if (arc > 340) arc = 340;
+        }
+        List<Double> out = new ArrayList<>();
+        for (int k = 1; k <= exit; k++) out.add(180 - arc * k / exit);
+        double rest = 360 - arc;
+        int more = (int) Math.round(rest / 90) - 1; // the roads after the exit (not known: about one every 90 degrees)
+        for (int k = 1; k <= more; k++) out.add(180 - arc - rest * k / (more + 1));
+        double[] r = new double[out.size()];
+        for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+        return r;
+    }
+
+    /**
+     * Page 3 (8-dic): the whole route with the north up, done in grey and what is left in red, the start and the destination;
+     * "quedan ... · arrival" at the bottom. Where the rider is: the display's own blue dot (X/Y, it moves with no new picture; the
+     * policy keeps it inside its circle, so it cannot be hidden), or a green dot drawn here (dot = true: previews of the phone).
+     * Seen only with the bike stopped.
+     */
+    static Bitmap renderOverview(Route r, Roads roads, double s, double[] pos, boolean lost, String bottom, boolean dot) {
+        double[] f = overviewFrame(r, pos);
+        double mpp = f[2];
+        View v = new View(f[0], f[1], 0, mpp, SIZE, SIZE, CENTER, CENTER - OVERVIEW_UP, null);
+        Bitmap bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        c.drawColor(PAPER);
+        if (roads != null && mpp < 6) drawRoads(c, roads, v, mpp > 2.5 ? 1 : 2, true);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        double[] here = r.pointAt(s);
+        int i = r.indexAt(s);
+        p.setStrokeWidth(8);
+        p.setColor(ROUTE_DONE);
+        c.drawPath(path(r, v, 0, i, new double[]{r.e[0], r.n[0]}, here), p);
+        p.setColor(ROUTE_AHEAD);
+        c.drawPath(path(r, v, i + 1, r.e.length - 1, here, null), p);
+        p.setStyle(Paint.Style.FILL);
+        float[] st = v.toPx(r.e[0], r.n[0]);
+        p.setColor(CARD);
+        c.drawCircle(st[0], st[1], 10, p);
+        p.setColor(Color.WHITE);
+        c.drawCircle(st[0], st[1], 6, p);
+        float[] en = v.toPx(r.e[r.e.length - 1], r.n[r.n.length - 1]); // the destination: a pin
+        Path pin = new Path();
+        pin.moveTo(en[0], en[1]);
+        pin.cubicTo(en[0] - 10, en[1] - 14, en[0] - 16, en[1] - 22, en[0] - 16, en[1] - 30);
+        pin.arcTo(new android.graphics.RectF(en[0] - 16, en[1] - 46, en[0] + 16, en[1] - 14), 180, 180, false);
+        pin.cubicTo(en[0] + 16, en[1] - 22, en[0] + 10, en[1] - 14, en[0], en[1]);
+        pin.close();
+        p.setColor(0xFFC2185B);
+        c.drawPath(pin, p);
+        p.setColor(Color.WHITE);
+        c.drawCircle(en[0], en[1] - 30, 6, p);
+        if (pos != null && dot) {
+            float[] me = v.toPx(pos[0], pos[1]);
+            p.setColor(0x2E2E7D32);
+            c.drawCircle(me[0], me[1], 22, p);
+            p.setColor(Color.WHITE);
+            c.drawCircle(me[0], me[1], 13, p);
+            p.setColor(0xFF2E7D32);
+            c.drawCircle(me[0], me[1], 9, p);
+        }
+        // north
+        Path north = new Path();
+        north.moveTo(240, 24);
+        north.lineTo(249, 44);
+        north.lineTo(240, 40);
+        north.lineTo(231, 44);
+        north.close();
+        p.setColor(0xFFE53935);
+        c.drawPath(north, p);
+        p.setColor(CARD);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setFakeBoldText(true);
+        p.setTextSize(18);
+        c.drawText("N", 240, 63, p);
+        if (bottom != null) {
+            p.setFakeBoldText(false);
+            p.setTextSize(18);
+            float w = Math.min(300, p.measureText(bottom) + 28);
+            p.setColor(CARD);
+            c.drawRoundRect(new android.graphics.RectF(240 - w / 2, 384, 240 + w / 2, 414), 12, 12, p);
+            p.setColor(Color.WHITE);
+            c.drawText(fit(p, bottom, 18, 13, 290), 240, 405, p);
+        }
+        if (roads != null && mpp < 6) {
+            p.setColor(0xFF6B6558);
+            p.setTextSize(12);
+            c.drawText("© OpenStreetMap", 240, 432, p);
+        }
+        return bmp;
+    }
+
+    /** The frame of page 3: {centre east, centre north, metres per pixel} so the route and the rider fit in 150 px around the centre. */
+    static double[] overviewFrame(Route r, double[] pos) {
+        double minE = Double.MAX_VALUE, maxE = -Double.MAX_VALUE, minN = Double.MAX_VALUE, maxN = -Double.MAX_VALUE;
+        for (int i = 0; i < r.e.length; i++) {
+            minE = Math.min(minE, r.e[i]); maxE = Math.max(maxE, r.e[i]);
+            minN = Math.min(minN, r.n[i]); maxN = Math.max(maxN, r.n[i]);
+        }
+        if (pos != null) { minE = Math.min(minE, pos[0]); maxE = Math.max(maxE, pos[0]); minN = Math.min(minN, pos[1]); maxN = Math.max(maxN, pos[1]); }
+        double ce = (minE + maxE) / 2, cn = (minN + maxN) / 2;
+        double far = 1;
+        for (int i = 0; i < r.e.length; i++) far = Math.max(far, Math.hypot(r.e[i] - ce, r.n[i] - cn));
+        if (pos != null) far = Math.max(far, Math.hypot(pos[0] - ce, pos[1] - cn));
+        return new double[]{ce, cn, Math.max(0.8, far / 150)};
+    }
+
+    /** Page 3 draws its centre this many pixels above the middle (room for the line at the bottom). */
+    static final int OVERVIEW_UP = 12;
+
+    /** The pixel of a point (metres east/north) on the page-3 picture made with this frame (overviewFrame). */
+    static float[] overviewPx(double[] frame, double e, double n) {
+        return new float[]{(float) (CENTER + (e - frame[0]) / frame[2]), (float) (CENTER - OVERVIEW_UP - (n - frame[1]) / frame[2])};
+    }
+
+    /** Metres per pixel of page 3 for this route and position. */
+    static double overviewMpp(Route r, double[] pos) {
+        return overviewFrame(r, pos)[2];
+    }
+
+    /** Page 4 (8-dic): "end the navigation", a countdown ring with the seconds left (5..1). */
+    static Bitmap renderEndCountdown(int secondsLeft) {
+        Bitmap bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        c.drawColor(0xFF0E1A2E);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setFakeBoldText(true);
+        p.setColor(Color.WHITE);
+        p.setTextSize(27);
+        p.setLetterSpacing(0.04f);
+        c.drawText("TERMINAR LA", 240, 102, p);
+        c.drawText("NAVEGACIÓN", 240, 134, p);
+        p.setLetterSpacing(0);
+        float cy = 240, r = 70;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(14);
+        p.setColor(0xFF24344F);
+        c.drawCircle(240, cy, r, p);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setColor(0xFFFF04E1);
+        c.drawArc(new android.graphics.RectF(240 - r, cy - r, 240 + r, cy + r), -90, 360f * Math.max(0, Math.min(5, secondsLeft)) / 5f, false, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.WHITE);
+        p.setTextSize(72);
+        c.drawText(String.valueOf(secondsLeft), 240, cy + 22, p);
+        p.setFakeBoldText(false);
+        p.setTextSize(15);
+        p.setColor(CARD_TEXT_MUTED);
+        c.drawText("segundos", 240, cy + 46, p);
+        p.setColor(0xFFDCE6F2);
+        p.setTextSize(20);
+        c.drawText("Quédate en esta página", 240, 352, p);
+        c.drawText("y se cierra.", 240, 377, p);
+        p.setColor(CARD_TEXT_MUTED);
+        p.setTextSize(16);
+        c.drawText("Para seguir, vuelve a la página 1.", 240, 408, p);
         return bmp;
     }
 

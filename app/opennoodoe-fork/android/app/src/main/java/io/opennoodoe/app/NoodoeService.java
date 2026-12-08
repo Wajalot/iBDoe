@@ -170,6 +170,8 @@ public final class NoodoeService extends Service {
     private volatile int foregroundCreation = -1;
     /** Navigation page shown on the display (1..4), 0 when not in navigation or unknown. */
     volatile int navPage;
+    /** When the display last spoke on its own (0xC1 or 0xC3): after a reconnection it is ready only then (8-dic). */
+    volatile long lastDisplayEventMs;
     private volatile int backgroundCreation = -1;
     private volatile int activeTransferTask = -1;
     private volatile int activeTransferType;
@@ -3298,6 +3300,7 @@ public final class NoodoeService extends Service {
                     return;
                 }
                 log(String.format(Locale.US, "LIVE route %.0f m, %d turns, %d ms", first.route.total, first.turns.length, first.ms));
+                if (first.roundabouts != null) log("LIVE route " + first.roundabouts);
                 NavMap.Route route = first.route;
                 int[][] turns = first.turns;
                 final int etaMin = NavMap.minutesLeft(route.total, 11);
@@ -3369,6 +3372,15 @@ public final class NoodoeService extends Service {
                 int fakeBackTick = -1;
                 final java.util.concurrent.atomic.AtomicReference<Boolean> reopenResult = new java.util.concurrent.atomic.AtomicReference<>();
                 final java.util.concurrent.atomic.AtomicBoolean reopenBusy = new java.util.concurrent.atomic.AtomicBoolean(false);
+                // lite41 (8-dic): page 1 = the trip, the small map or the roundabout; page 3 = the whole route with a green dot; page 4 =
+                // "end the navigation" (5 s on it ends it); the pictures again only when what they show changes (stopped: nothing)
+                int p1Mode = -1, p1Turn = -1, p1Gen = -1, p1Saved = 0, endUp = 0, page4Tick = 0, parkTicks = 0, page4HintTick = 0;
+                long p1Key = -1, p1At = 0, page4Since = 0, ovAt = 0;
+                double p1Heading = 0;
+                double[] p1Pos = null, ovFrame = null, parkAt = null;
+                String p1TripKey = null, topKey = null, bottomKey = null, sumKey = null;
+                NavMap.Route ovRoute = null;
+                boolean ovLost = false, endByPage = false, sawOtherPage = false;
                 while (guidedRunning && !liveStop && tick < (rehearsal ? 1800 : 21600)) {
                     if (screen && dryRun && dryLinkCut && !dryCutDone && tick == 25) { dryCutDone = true; relink = true; }
                     if (relink) {
@@ -3385,7 +3397,7 @@ public final class NoodoeService extends Service {
                         clearNavigationSessionState();
                         log("LINK lost during navigation (navigation sends failed); going on by voice, looking for the display");
                         say("Conexión con la pantalla perdida. Sigo por voz mientras la busco.");
-                        curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null;
+                        curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null; p1Mode = -1; p1Key = -1; topKey = null; bottomKey = null; sumKey = null; ovRoute = null; endUp = 0; page4Since = 0; sawOtherPage = false;
                         view = null; ovView = null; sumTick = -99; juncKey = -1; failures = 0;
                         lastTickMs = SystemClock.elapsedRealtime();
                         continue;
@@ -3396,7 +3408,7 @@ public final class NoodoeService extends Service {
                         if (back != null) {
                             if (back) {
                                 screen = true; screenLost = false;
-                                curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null;
+                                curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null; p1Mode = -1; p1Key = -1; topKey = null; bottomKey = null; sumKey = null; ovRoute = null; endUp = 0; page4Since = 0; sawOtherPage = false;
                                 view = null; ovView = null; sumTick = -99; juncKey = -1; failures = 0;
                                 log("LINK resume done " + (nowMs - screenLostAt) + " ms after the cut");
                                 say("Navegación de nuevo en la pantalla.");
@@ -3411,8 +3423,9 @@ public final class NoodoeService extends Service {
                                 log("LINK restored " + (nowMs - screenLostAt) + " ms after the cut; reopening the navigation");
                                 say("Pantalla encontrada. Elige Sí en la pantalla para volver a ver la navegación.");
                                 reopenBusy.set(true);
+                                final long cutAt = screenLostAt;
                                 new Thread(() -> {
-                                    try { reopenResult.set(beginOnDisplay("begin again")); }
+                                    try { reopenResult.set(reopenOnDisplay(cutAt)); }
                                     finally { reopenBusy.set(false); }
                                 }, "relink").start();
                             } else if (!rehearsal && nowMs - lastLinkTry >= 5_000) {
@@ -3432,7 +3445,7 @@ public final class NoodoeService extends Service {
                     }
                     if (reopened) {
                         reopened = false;
-                        curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null;
+                        curId = 0; curOv = 0; curSum = 0; curJ = 0; curC = 0; curN = 0; curName = null; nextName = null; p1Mode = -1; p1Key = -1; topKey = null; bottomKey = null; sumKey = null; ovRoute = null; endUp = 0; page4Since = 0; sawOtherPage = false;
                         view = null; ovView = null; sumTick = -99; juncKey = -1; failures = 0;
                         lastTickMs = SystemClock.elapsedRealtime();
                     }
@@ -3583,6 +3596,7 @@ public final class NoodoeService extends Service {
                                         (SystemClock.elapsedRealtime() - recalcAt) / 1000));
                                 if (nr.note != null) log("LIVE new route " + nr.note);
                                 if (nr.closures != null) log("LIVE new route " + nr.closures);
+                                if (nr.roundabouts != null) log("LIVE new route " + nr.roundabouts);
                                 route = nr.route; turns = nr.turns;
                                 sp = route.project(pos[0], pos[1], 0)[0];
                                 lost = false; arrived = false; stillTicks = 0; offTicks = 0; joined = true; noLostUntil = SystemClock.elapsedRealtime() + 12_000; announced = 0; announcedIdx = -1; skipMask = 0; juncKey = -1; routeGen++;
@@ -3641,21 +3655,59 @@ public final class NoodoeService extends Service {
                     // arrival: announce it (the voice does) and stay in navigation; if the rider goes on, the normal recalculation takes over
                     double toEnd = Math.hypot(pos[0] - route.e[route.e.length - 1], pos[1] - route.n[route.n.length - 1]);
                     if (mode != NAV_TO_START && mode != NAV_REJOIN && !lost && route.atTheEnd(sp, pos[0], pos[1])) {
-                        if (!arrived) { arrived = true; arrivedTick = tick; log("LIVE arrived at the destination"); }
+                        if (!arrived) {
+                            arrived = true; arrivedTick = tick; log("LIVE arrived at the destination");
+                            page4HintTick = tick + 3; // after "Has llegado a tu destino", which empties the queue of the voice
+                        }
                     } else if (arrived && (lost || (route.total - sp > 60 && toEnd > 60))) {
                         arrived = false; stillTicks = 0;
                     }
                     if (arrived) {
                         stillTicks = (rehearsal || curSpeed < 1.0) ? stillTicks + 1 : 0;
-                        if (stillTicks >= (rehearsal ? 6 : 600)) { // 10 minutes stopped at the destination
+                        if (stillTicks >= (rehearsal ? 12 : 600)) { // 10 minutes stopped at the destination
                             autoEnd = true;
                             say(rehearsal ? "Fin del ensayo." : "Llevas diez minutos parado en el destino. Termino la navegación.");
                             break;
                         }
                     }
-                    float[] px = view == null ? null : view.toPx(pos[0], pos[1]);
-                    float[] pxOv = ovView == null ? null : ovView.toPx(pos[0], pos[1]);
-                    if (!screen && (tick % 2 == 0 || lost)) { // with the display this is done with its pictures
+                    // page 4 = "end the navigation" (8-dic): 5 s on it, stopped, ends the navigation; another page or riding off goes on.
+                    // Only once the display has shown another page in this navigation (it might open on page 4). The rehearsal "goes" to
+                    // page 4 one second after arriving.
+                    if (page4HintTick > 0 && tick >= page4HintTick) {
+                        page4HintTick = 0;
+                        if (screen && arrived && page4Since == 0) sayAfter("Para terminar la navegación, pasa a la página 4.");
+                    }
+                    int pageNow = rehearsal ? (arrived && tick - arrivedTick >= 4 ? 4 : 1) : navPage;
+                    if (pageNow >= 1 && pageNow <= 3) sawOtherPage = true;
+                    if (screen && sawOtherPage && pageNow == 4 && (rehearsal || curSpeed < 3)) {
+                        if (page4Since == 0) {
+                            page4Since = tickStart; page4Tick = tick;
+                            log("LIVE page 4: 5 s to end the navigation");
+                            say("Para terminar, quédate cinco segundos en esta página.");
+                        } else if ((rehearsal ? (tick - page4Tick) * 1000L : tickStart - page4Since) >= 5000) {
+                            endByPage = true;
+                            log("LIVE ended from page 4");
+                            break;
+                        }
+                    } else if (page4Since != 0) {
+                        page4Since = 0;
+                        log("LIVE page 4 left: the navigation goes on");
+                        say("Sigues navegando.");
+                    }
+                    // parked with the display gone, away from the destination (8-dic: the bike switched off 1 km before it and the navigation
+                    // stayed open, by voice, for 50 min): it ends after 10 minutes without moving 60 m
+                    if (display && !screen && !arrived) {
+                        if (parkAt == null || Math.hypot(pos[0] - parkAt[0], pos[1] - parkAt[1]) > 60) { parkAt = pos.clone(); parkTicks = 0; }
+                        else if (++parkTicks >= (rehearsal ? 30 : 600)) {
+                            autoEnd = true;
+                            log("LIVE parked for 10 min without the display: navigation ends");
+                            say("Llevas diez minutos parado y sin la pantalla. Termino la navegación.");
+                            break;
+                        }
+                    } else {
+                        parkAt = null; parkTicks = 0;
+                    }
+                    if (tick % 2 == 0 || lost) {
                         String street = roadData != null ? roadData.streetAt(pos[0], pos[1], heading) : null;
                         if (street != null || lost) lastStreet = street;
                     }
@@ -3736,145 +3788,197 @@ public final class NoodoeService extends Service {
                             break;
                         }
                     }
-                    boolean regen = screen && (view == null
-                            || Math.hypot(px[0] - NavMap.CENTER, px[1] - NavMap.CENTER) > 130
-                            || Math.hypot(pxOv[0] - NavMap.CENTER, pxOv[1] - NavMap.CENTER) > 130
-                            || NavMap.angleDiff(heading, view.heading) > 30
-                            || tick - regenTick >= SIM_REGEN_SECONDS);
+                    // page 3 (8-dic): the whole route with the north up; where he is (on the route or off it) is the display's own blue dot,
+                    // moved every second with X/Y. A new picture when the route changes, the dot nears the edge, or a minute riding (the
+                    // line "quedan ... · arrival"): stopped, nothing is sent again.
                     int oldId = 0, oldOv = 0, oldSum = 0, oldJ = 0, oldC = 0, oldN = 0;
                     long upMs = 0;
-                    final int[][] turnsF = turns;
+                    boolean regen = false;
+                    // stopped, the GPS still wanders a few metres: only a real move (25 m) counts then
+                    boolean stopped = !rehearsal && curSpeed < 0.8;
+                    float[] px3 = ovFrame == null ? null : NavMap.overviewPx(ovFrame, pos[0], pos[1]);
+                    if (screen) {
+                        boolean edge = px3 != null && Math.hypot(px3[0] - NavMap.CENTER, px3[1] - NavMap.CENTER) > 195;
+                        regen = curId == 0 || ovRoute != route || ovLost != lost || edge || (!stopped && tickStart - ovAt >= 60_000);
+                    }
                     if (regen) {
-                        NavMap.View fresh = new NavMap.View(pos[0], pos[1], heading, NavMap.MPP);
-                        NavMap.View freshOv = new NavMap.View(pos[0], pos[1], heading, NavMap.MPP_OVERVIEW);
-                        int[] nxt = ReplayRoute.nextFull(turns, (int) route.total, (int) sp);
-                        String street = roadData != null ? roadData.streetAt(pos[0], pos[1], heading) : null;
-                        if (street != null || lost) lastStreet = street;
-                        double left = route.total - sp;
-                        String trip = NavMap.formatDistance(left) + " · " + NavMap.minutesLeft(left, curSpeed) + " min";
-                        android.graphics.Bitmap bmp = NavMap.render(route, roadData, sp, fresh, turns, 100, 450, lost ? (mode == NAV_GPX ? NavMap.ICON_OFFROUTE : NavMap.ICON_RECALC) : nxt[1], nxt[0], nxt[2], false, true, lastStreet, lost ? null : trip);
-                        android.graphics.Bitmap bmpOv = NavMap.render(route, roadData, sp, freshOv, turns, 50, 250, lost ? (mode == NAV_GPX ? NavMap.ICON_OFFROUTE : NavMap.ICON_RECALC) : nxt[1], nxt[0], nxt[2], true, true, lastStreet, lost ? null : trip);
-                        if (previewsSaved < 6 || (lost && previewsSaved < 9)) {
-                            previewsSaved++;
-                            for (Object[] pv : new Object[][]{{bmp, "live"}, {bmpOv, "liveov"}}) {
-                                try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(previews,
-                                        String.format(Locale.US, "%s_%03d%s.png", pv[1], regens, lost ? "L" : "")))) {
-                                    ((android.graphics.Bitmap) pv[0]).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
-                                } catch (java.io.IOException ignored) {
-                                    // preview only
-                                }
-                            }
+                        double left = Math.max(0, route.total - sp);
+                        android.graphics.Bitmap bmp = NavMap.renderOverview(route, roadData, sp, pos, lost,
+                                "quedan " + NavMap.formatDistance(left) + "  ·  " + arrivalClock(left, curSpeed), false);
+                        if (previewsSaved < 4 || (lost && previewsSaved < 6)) {
+                            android.graphics.Bitmap pv = NavMap.renderOverview(route, roadData, sp, pos, lost, "quedan " + NavMap.formatDistance(left), true);
+                            savePng(previews, pv, String.format(Locale.US, "p3_%03d%s", previewsSaved++, lost ? "L" : ""));
+                            pv.recycle();
                         }
-                        ContentGenerator.GeneratedFile file = ContentGenerator.navigationMap(bmp, SIM_JPEG_QUALITY);
-                        ContentGenerator.GeneratedFile fileOv = ContentGenerator.navigationMap(bmpOv, SIM_JPEG_QUALITY);
+                        ContentGenerator.GeneratedFile file = ContentGenerator.navigationMap(bmp, 75);
                         bmp.recycle();
-                        bmpOv.recycle();
-                        int newId = curId == 1 ? 2 : 1, newOv = curOv == 3 ? 4 : 3;
-                        upMs = guidedUpload("LIVE map sp=" + (int) sp + " id " + newId, file, newId);
+                        int newId = curId == 1 ? 2 : 1;
+                        upMs = guidedUpload("LIVE page 3 sp=" + (int) sp + " id " + newId, file, newId);
                         if (upMs < 0) {
                             sleepSim(1500);
                             guidedDelete("LIVE retry id " + newId, newId);
-                            upMs = guidedUpload("LIVE map retry id " + newId, file, newId);
+                            upMs = guidedUpload("LIVE page 3 retry id " + newId, file, newId);
                         }
-                        long upOv = upMs < 0 ? -1 : guidedUpload("LIVE overview sp=" + (int) sp + " id " + newOv, fileOv, newOv);
-                        if (upOv < 0 && upMs >= 0) {
-                            sleepSim(1500);
-                            guidedDelete("LIVE retry id " + newOv, newOv);
-                            upOv = guidedUpload("LIVE overview retry id " + newOv, fileOv, newOv);
-                        }
-                        if ((upMs < 0 || upOv < 0) && !dryRun && !connected) { relink = true; continue; }
-                        if (upMs < 0 || upOv < 0) {
+                        if (upMs < 0 && !dryRun && !connected) { relink = true; continue; }
+                        if (upMs < 0) {
                             if (++failures >= 3) { log("LIVE aborted: 3 failed uploads"); guidedRunning = false; break; }
                         } else {
                             failures = 0;
                             oldId = curId; curId = newId;
-                            oldOv = curOv; curOv = newOv;
-                            view = fresh; ovView = freshOv;
-                            px = new float[]{NavMap.CENTER, NavMap.CENTER};
-                            regenTick = tick;
+                            ovRoute = route; ovLost = lost; ovFrame = NavMap.overviewFrame(route, pos); ovAt = tickStart;
+                            px3 = NavMap.overviewPx(ovFrame, pos[0], pos[1]);
                             regens++;
-                            upMs += upOv;
                         }
                     }
-                    // page 2 summary card every 5 s
-                    if (curId != 0 && !lost && tick - sumTick >= 5) {
+                    // page 4: the five pictures of the countdown (ids 13..17 = 5..1 s), once, one a second after the first page 3
+                    if (screen && curId != 0 && !regen && endUp < 5) {
+                        android.graphics.Bitmap eb = NavMap.renderEndCountdown(5 - endUp);
+                        if (rehearsal && endUp == 0) savePng(previews, eb, "p4_end5");
+                        ContentGenerator.GeneratedFile fe = ContentGenerator.navigationMap(eb, 80);
+                        eb.recycle();
+                        if (guidedUpload("LIVE page 4 countdown " + (5 - endUp) + " id " + (13 + endUp), fe, 13 + endUp) >= 0) endUp++;
+                        else if (!dryRun && !connected) { relink = true; continue; }
+                    }
+                    // page 2 summary card: at most every 5 s, and only when what it shows changes (stopped: once a minute, the arrival)
+                    if (screen && curId != 0 && !lost && tick - sumTick >= 5) {
                         double remaining = route.total - sp;
                         int minutes = NavMap.minutesLeft(remaining, curSpeed);
-                        java.util.Calendar eta = java.util.Calendar.getInstance();
-                        eta.add(java.util.Calendar.SECOND, (int) Math.round(remaining / Math.max(3.0, curSpeed)));
-                        String arrival = String.format(Locale.US, "%02d:%02d", eta.get(java.util.Calendar.HOUR_OF_DAY), eta.get(java.util.Calendar.MINUTE));
+                        String arrival = arrivalClock(remaining, curSpeed);
                         int[] nn = ReplayRoute.nextFull(turns, (int) route.total, (int) sp);
-                        android.graphics.Bitmap sb = NavMap.renderSummary(remaining, route.total, arrival, minutes,
-                                "Siguiente giro en " + NavMap.formatDistance(nn[0]), nn[1], nn[0], nn[2], lastStreet);
-                        ContentGenerator.GeneratedFile fileSum = ContentGenerator.navigationMap(sb, SIM_JPEG_QUALITY);
-                        sb.recycle();
-                        int newSum = curSum == 5 ? 6 : 5;
-                        long upSum = guidedUpload("LIVE summary id " + newSum, fileSum, newSum);
-                        if (upSum < 0) {
-                            guidedDelete("LIVE retry summary id " + newSum, newSum);
-                            upSum = guidedUpload("LIVE summary retry id " + newSum, fileSum, newSum);
+                        String sk = NavMap.formatDistance(remaining) + "|" + arrival + "|" + minutes + "|" + nn[1] + "|" + nn[2] + "|" + NavMap.formatDistance(nn[0]) + "|" + lastStreet;
+                        if (!sk.equals(sumKey)) {
+                            android.graphics.Bitmap sb = NavMap.renderSummary(remaining, route.total, arrival, minutes,
+                                    "Siguiente giro en " + NavMap.formatDistance(nn[0]), nn[1], nn[0], nn[2], lastStreet);
+                            ContentGenerator.GeneratedFile fileSum = ContentGenerator.navigationMap(sb, SIM_JPEG_QUALITY);
+                            sb.recycle();
+                            int newSum = curSum == 5 ? 6 : 5;
+                            long upSum = guidedUpload("LIVE summary id " + newSum, fileSum, newSum);
+                            if (upSum < 0) {
+                                guidedDelete("LIVE retry summary id " + newSum, newSum);
+                                upSum = guidedUpload("LIVE summary retry id " + newSum, fileSum, newSum);
+                            }
+                            if (upSum >= 0) { oldSum = curSum; curSum = newSum; sumTick = tick; sumCount++; sumKey = sk; }
+                            else if (++failures >= 5) { log("LIVE aborted: summary uploads failed"); guidedRunning = false; break; }
                         }
-                        if (upSum >= 0) { oldSum = curSum; curSum = newSum; sumTick = tick; sumCount++; }
-                        else if (++failures >= 5) { log("LIVE aborted: summary uploads failed"); guidedRunning = false; break; }
                     }
-                    // page 1: junction picture and street strips (PNG)
+                    // page 1 (8-dic): the centre (265 PNG, ids 7/8) = the trip far from the next manoeuvre, the small map from 500 m in three
+                    // steps, the roundabout with its exit from 100 m before it until out of it; thin strips over it: the next street and what
+                    // comes after (top, ids 11/12), the current street and the arrival or the OSM speed limit (bottom, ids 9/10)
                     if (lost) {
-                        if (curJ != 0) { oldJ = curJ; curJ = 0; juncKey = -1; }
-                        if (curC != 0) { oldC = curC; curC = 0; curName = null; }
-                        if (curN != 0) { oldN = curN; curN = 0; nextName = null; }
-                    } else if (curId != 0) {
+                        if (curJ != 0) { oldJ = curJ; curJ = 0; }
+                        if (curC != 0) { oldC = curC; curC = 0; }
+                        if (curN != 0) { oldN = curN; curN = 0; }
+                        p1Mode = -1; p1Key = -1; topKey = null; bottomKey = null;
+                    } else if (screen && curId != 0) {
                         int[] nj = ReplayRoute.nextFull(turns, (int) route.total, (int) sp);
-                        boolean show = nj[3] < turns.length && nj[0] <= 500;
-                        int key = routeGen * 100 + nj[3];
-                        if (show && juncKey != key) {
-                            boolean rb = NavMap.shape(nj[1])[0] == 3;
-                            android.graphics.Bitmap jb = rb ? NavMap.renderJunctionTransparent(nj[2], SimScenario.armsFor(nj[2])) : NavMap.renderJunctionTurn(nj[1]);
-                            ContentGenerator.GeneratedFile fj = ContentGenerator.plainPng(jb);
-                            jb.recycle();
-                            int newJ = curJ == 7 ? 8 : 7;
-                            long upJ = guidedUpload("LIVE junction icon " + nj[1] + " exit " + nj[2] + " id " + newJ, fj, newJ);
-                            if (upJ >= 0) { oldJ = curJ; curJ = newJ; juncKey = key; nextName = null; }
-                        } else if (!show && curJ != 0) {
-                            oldJ = curJ; curJ = 0; juncKey = -1;
+                        int ni = nj[3];
+                        double since = ni > 0 ? sp - turns[ni - 1][0] : 1e9;
+                        double[] lastRing = ni > 0 ? route.ringNear(turns[ni - 1][0], LiveRouter.RING_MARGIN) : null;
+                        int rb = Page1.roundabout(turns, ni, sp, lastRing == null ? Double.NaN : lastRing[1]);
+                        int m = rb >= 0 ? Page1.ROUNDABOUT : Page1.mode(nj[0], since, p1Mode, ni == p1Turn && routeGen == p1Gen);
+                        p1Turn = ni; p1Gen = routeGen;
+                        double remaining = Math.max(0, route.total - sp);
+                        String arrival = arrivalClock(remaining, curSpeed);
+                        int minutes = NavMap.minutesLeft(remaining, curSpeed);
+                        android.graphics.Bitmap pic = null;
+                        String what = null;
+                        long key = -1;
+                        if (m == Page1.ROUNDABOUT) {
+                            key = routeGen * 1000L + rb;
+                            if (p1Mode != m || p1Key != key) {
+                                int[] t = turns[rb];
+                                double[] ring = route.ringNear(t[0], LiveRouter.RING_MARGIN);
+                                double angle = Double.NaN; // where the exit road goes, from the route itself
+                                if (ring != null && ring[0] > 15 && ring[1] + 15 < route.total) {
+                                    angle = LiveRouter.angleDiff(route.bearingAt(ring[1] + 10), route.bearingAt(ring[0] - 10));
+                                }
+                                pic = NavMap.renderRoundabout(t[3], angle);
+                                what = "roundabout exit " + t[3] + (Double.isNaN(angle) ? "" : String.format(Locale.US, " angle %.0f", angle));
+                            }
+                        } else if (m == Page1.TRIP) {
+                            String tk = arrival + "|" + minutes + "|" + Math.round(sp / Math.max(1, route.total) * 40) + "|" + nj[1] + "|" + nj[2];
+                            if (p1Mode != m || (!tk.equals(p1TripKey) && tickStart - p1At >= 3000)) {
+                                pic = NavMap.renderJourney(arrival, minutes, sp / Math.max(1, route.total), nj[1], nj[2], "luego, " + Page1.shortText(nj[1], nj[2]));
+                                p1TripKey = tk;
+                                what = "trip " + arrival + " " + minutes + " min";
+                            }
+                        } else {
+                            double movedM = p1Pos == null ? Double.MAX_VALUE : Math.hypot(pos[0] - p1Pos[0], pos[1] - p1Pos[1]);
+                            boolean moved = stopped ? movedM > 25 : movedM > 2 || NavMap.angleDiff(heading, p1Heading) > 4;
+                            if (p1Mode != m || (moved && (tickStart - p1At >= 2000 || NavMap.angleDiff(heading, p1Heading) > 25))) {
+                                pic = NavMap.renderMini(route, roadData, sp, pos, heading, Page1.MPP[m], Page1.SIZE, false, false, false);
+                                what = Page1.NAMES[m];
+                            }
                         }
-                        if (curJ != 0 && roadData != null) {
-                            double st = turns[nj[3]][0] + 40;
-                            double[] after = route.pointAt(st);
-                            String nn = roadData.streetAt(after[0], after[1], route.bearingAt(st));
-                            if (nn != null && !nn.equals(nextName)) {
-                                android.graphics.Bitmap sb2 = NavMap.renderRoadStrip(265, 92, nn, true);
+                        if (pic != null) {
+                            ContentGenerator.GeneratedFile fj = null;
+                            try { fj = ContentGenerator.plainPng(pic); }
+                            catch (IllegalStateException tooBig) { log("LIVE page 1 picture not sent (" + what + "): " + tooBig.getMessage()); }
+                            if (rehearsal && p1Saved < 16) savePng(previews, pic, String.format(Locale.US, "p1_%02d_%s", p1Saved++, Page1.NAMES[m].replace(' ', '_')));
+                            pic.recycle();
+                            int newJ = curJ == 7 ? 8 : 7;
+                            if (fj == null || guidedUpload("LIVE page 1 " + what + " id " + newJ, fj, newJ) >= 0) {
+                                if (fj != null) { oldJ = curJ; curJ = newJ; }
+                                p1Mode = m; p1Key = key; p1At = tickStart; p1Pos = pos.clone(); p1Heading = heading;
+                            }
+                        }
+                        if (curJ != 0) {
+                            // top strip: the street after the next manoeuvre (or the manoeuvre) and the one after it, small
+                            String nextStreet = null;
+                            if (ni < turns.length && roadData != null) {
+                                double st = turns[ni][0] + 40;
+                                double[] after = route.pointAt(st);
+                                nextStreet = roadData.streetAt(after[0], after[1], route.bearingAt(st));
+                            }
+                            String topMain = ni >= turns.length ? "Destino" : nextStreet != null ? nextStreet : Page1.capital(Page1.shortText(nj[1], nj[2]));
+                            String topSmall = ni >= turns.length ? null : ni + 1 < turns.length ? "después: " + Page1.shortText(turns[ni + 1][1], turns[ni + 1][3]) : "después: destino";
+                            String tk = topMain + "|" + topSmall;
+                            if (!tk.equals(topKey)) {
+                                android.graphics.Bitmap sb2 = NavMap.renderStrip(265, 92, topMain, topSmall, 0, true);
+                                if (rehearsal && p1Saved < 16) savePng(previews, sb2, String.format(Locale.US, "p1_%02d_top", p1Saved++));
                                 ContentGenerator.GeneratedFile f2 = ContentGenerator.plainPng(sb2);
                                 sb2.recycle();
                                 int newN = curN == 11 ? 12 : 11;
-                                if (guidedUpload("LIVE next street id " + newN + " " + nn, f2, newN) >= 0) { oldN = curN; curN = newN; nextName = nn; }
+                                if (guidedUpload("LIVE top strip id " + newN + " " + topMain, f2, newN) >= 0) { oldN = curN; curN = newN; topKey = tk; }
                             }
-                            if (lastStreet != null && !lastStreet.equals(curName)) {
-                                android.graphics.Bitmap sb3 = NavMap.renderRoadStrip(251, 77, lastStreet, true);
+                            // bottom strip: the street he is on and the arrival (on the map and the roundabout) or the OSM speed limit
+                            int limit = route.limitAt(sp);
+                            String bottomSmall = m == Page1.TRIP ? (limit > 0 ? "límite del mapa" : null) : "llegada " + arrival + " · " + minutes + " min";
+                            String bk = lastStreet + "|" + bottomSmall + "|" + limit;
+                            if (!bk.equals(bottomKey)) {
+                                android.graphics.Bitmap sb3 = NavMap.renderStrip(251, 77, lastStreet, bottomSmall, limit, false);
+                                if (rehearsal && p1Saved < 16) savePng(previews, sb3, String.format(Locale.US, "p1_%02d_bottom", p1Saved++));
                                 ContentGenerator.GeneratedFile f3 = ContentGenerator.plainPng(sb3);
                                 sb3.recycle();
                                 int newC = curC == 9 ? 10 : 9;
-                                if (guidedUpload("LIVE current street id " + newC + " " + lastStreet, f3, newC) >= 0) { oldC = curC; curC = newC; curName = lastStreet; }
+                                if (guidedUpload("LIVE bottom strip id " + newC + " " + lastStreet + " / " + bottomSmall + (limit > 0 ? " / " + limit : ""), f3, newC) >= 0) {
+                                    oldC = curC; curC = newC; bottomKey = bk;
+                                }
                             }
-                        } else if (curJ == 0) {
-                            if (curC != 0) { oldC = curC; curC = 0; curName = null; }
-                            if (curN != 0) { oldN = curN; curN = 0; nextName = null; }
                         }
                     }
                     // the 0x08 of every second (also while lost, and also with the vehicle stopped: without it the display leaves the navigation after ~10 s)
-                    if ((curId != 0 && px != null) || !screen) {
+                    if (curId != 0 || !screen) {
                         int[] next = ReplayRoute.nextFull(turns, (int) route.total, (int) sp);
                         if (screen) {
                         Nav n = new Nav();
                         n.distance = lost ? (mode == NAV_GPX ? (int) Math.round(pr[1]) : 0) : next[0];
                         n.icon = lost ? (mode == NAV_GPX ? 40 : 101) : next[1]; // off a designed route: "turn back" and how far the route is
-                        n.blocks = !lost && NavMap.shape(next[1])[0] == 3 && next[0] <= 500 ? next[2] : 0;
-                        int bx = Math.round(px[0]), by = Math.round(px[1]);
-                        if (Math.hypot(bx - 240, by - 240) > 205) { bx = 240; by = 240; }
-                        float[] po = ovView.toPx(pos[0], pos[1]);
-                        int ox = Math.round(po[0]), oy = Math.round(po[1]);
-                        if (Math.hypot(ox - 240, oy - 240) > 205) { ox = 240; oy = 240; }
+                        n.blocks = lost ? 0 : Page1.blocks(route.total - sp); // 8-dic: the number on the left = km left of the trip
+                        int endId = 0;
+                        if (endUp > 0) {
+                            long onPage4 = page4Since == 0 ? 0 : rehearsal ? (tick - page4Tick) * 1000L : tickStart - page4Since;
+                            endId = 13 + (int) Math.min(endUp - 1, Math.min(4, onPage4 / 1000));
+                        }
+                        // page 3: the display's blue dot where he is on the whole route (kept inside its circle, as the policy wants)
+                        int bx = NavMap.CENTER, by = NavMap.CENTER;
+                        if (px3 != null) {
+                            double dx = px3[0] - NavMap.CENTER, dy = px3[1] - NavMap.CENTER, d = Math.hypot(dx, dy), k = d > 200 ? 200 / d : 1;
+                            bx = (int) Math.round(NavMap.CENTER + dx * k); by = (int) Math.round(NavMap.CENTER + dy * k);
+                        }
                         n.best = curId; n.bestX = bx; n.bestY = by;
-                        n.map2d = curOv; n.x2d = ox; n.y2d = oy;
+                        // page 4: the dot at the top of the countdown ring (it cannot be hidden)
+                        n.map2d = endId; n.x2d = endId == 0 ? 0 : NavMap.CENTER; n.y2d = endId == 0 ? 0 : NavMap.CENTER - 70;
                         n.summary = curSum;
                         n.nextTurn = curJ; n.currentRoad = curC; n.nextRoad = curN;
                         if (camDist >= 0) { // the display draws "(limit) [camera] N m" on page 1 (seen on the bike on 24-nov, G2)
@@ -3884,7 +3988,7 @@ public final class NoodoeService extends Service {
                         if (!ok && !dryRun && !connected) { relink = true; continue; }
                         if (!ok && !dryRun && ++failures >= 5) { log("LIVE aborted: failed 0x08 sends"); guidedRunning = false; break; }
                         if (regen && upMs >= 0) {
-                            log(String.format(Locale.US, "LIVE_REGEN #%d sp=%.0f heading=%.0f speed=%.1f ids=%d/%d uploadsMs=%d", regens, sp, heading, curSpeed, curId, curOv, upMs));
+                            log(String.format(Locale.US, "LIVE_REGEN #%d (page 3) sp=%.0f heading=%.0f speed=%.1f id=%d uploadMs=%d", regens, sp, heading, curSpeed, curId, upMs));
                         }
                         } else if (tick % 10 == 0) {
                             log(String.format(Locale.US, "LIVE phone sp=%.0f rem=%d icon=%d%s", sp, next[0], next[1], camDist >= 0 ? " camera@" + camDist + "m limit=" + camLimit : ""));
@@ -3975,9 +4079,9 @@ public final class NoodoeService extends Service {
                         if (wait > 0) sleep(wait);
                     }
                 }
-                finishIcon = (liveStop || autoEnd);
+                finishIcon = (liveStop || autoEnd || endByPage);
                 if (rehearsalClosures != null) { rehearsalClosures = null; closuresVersion.incrementAndGet(); }
-                log("LIVE end arrived=" + arrived + " byUser=" + liveStop + " autoEnd=" + autoEnd + " regens=" + regens + " recalculations=" + recalcs + " failures=" + failures + " ms=" + (SystemClock.elapsedRealtime() - begun));
+                log("LIVE end arrived=" + arrived + " byUser=" + liveStop + " autoEnd=" + autoEnd + " page4=" + endByPage + " regens=" + regens + " recalculations=" + recalcs + " failures=" + failures + " ms=" + (SystemClock.elapsedRealtime() - begun));
                 if (screen && finishIcon && guidedRunning && (connected || dryRun)) {
                     Nav end = new Nav(); end.distance = 0; end.icon = 104; end.blocks = 0;
                     guidedSend("LIVE end (icon 104)", end);
@@ -4446,6 +4550,7 @@ public final class NoodoeService extends Service {
                     }
                     break;
                 case 0xC1:
+                    lastDisplayEventMs = SystemClock.elapsedRealtime();
                     if (payload.length >= 2) {
                         foregroundCreation = payload[0] & 0xFF;
                         backgroundCreation = payload[1] & 0xFF;
@@ -4469,6 +4574,7 @@ public final class NoodoeService extends Service {
                     if (payload.length >= 1) requestRidingStatus();
                     break;
                 case 0xC3:
+                    lastDisplayEventMs = SystemClock.elapsedRealtime();
                     if (payload.length >= 1 && telemetry.onKeyNotification(
                             payload[0] & 0xFF, SystemClock.elapsedRealtime())) {
                         boolean keyOn = (payload[0] & 0xFF) == 1;
@@ -4601,6 +4707,43 @@ public final class NoodoeService extends Service {
     private static final int BEGIN_NO_ANSWER = 10;
 
     /** NAV BEGIN asked again (3 times in all) when the rider does not answer on the display; a "no" there (another status) is not asked again. */
+    /**
+     * The navigation opened again on the display after a cut. 8-dic: 8 s after a cut the BEGIN came back at once with status 5
+     * (INVALID_STATE) and the display sent its key ON (0xC3) and 0xC1 2-5 s later: it was not ready yet. So wait until it speaks
+     * after the cut (or 8 s), a little more, and on status 5 try again (up to 4 times, 3 s apart) before going on by voice only.
+     */
+    /** Arrival clock "HH:MM" for what is left at this speed (3 m/s at least, as the minutes). */
+    static String arrivalClock(double remainingMetres, double speedMs) {
+        java.util.Calendar eta = java.util.Calendar.getInstance();
+        eta.add(java.util.Calendar.SECOND, (int) Math.round(Math.max(0, remainingMetres) / Math.max(3.0, speedMs)));
+        return String.format(Locale.US, "%02d:%02d", eta.get(java.util.Calendar.HOUR_OF_DAY), eta.get(java.util.Calendar.MINUTE));
+    }
+
+    /** A picture of a rehearsal or a first navigation, to look at afterwards (files/navprev/NAME.png). */
+    static void savePng(java.io.File dir, android.graphics.Bitmap b, String name) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, name + ".png"))) {
+            b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+        } catch (java.io.IOException ignored) {
+            // preview only
+        }
+    }
+
+    boolean reopenOnDisplay(long cutAt) {
+        if (!dryRun) {
+            long until = SystemClock.elapsedRealtime() + 8_000;
+            while (lastDisplayEventMs <= cutAt && SystemClock.elapsedRealtime() < until && guidedRunning && !liveStop && connected) sleep(200);
+            log("LINK display " + (lastDisplayEventMs > cutAt ? "spoke again" : "silent for 8 s") + "; BEGIN in 1.5 s");
+            sleep(1500);
+        }
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            if (beginOnDisplay("begin again")) return true;
+            if (lastBeginStatus != 5 || liveStop || !guidedRunning || !(connected || dryRun)) return false;
+            log("NAV BEGIN again: status 5 (the display is not ready yet), attempt " + attempt + " of 4; again in 3 s");
+            sleep(dryRun ? 50 : 3_000);
+        }
+        return false;
+    }
+
     boolean beginOnDisplay(String what) {
         for (int attempt = 1; attempt <= 3; attempt++) {
             lastBeginStatus = -2;

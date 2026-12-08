@@ -4,13 +4,17 @@ package io.opennoodoe.app;
  * Page 1 of the display while riding (the stock firmware only allows page 1 on the move). Decided on 5-dic:
  * far from the next manoeuvre the trip (remaining distance, arrival, minutes: "D"); from 500 m a small heading-up map
  * ("B") that zooms in in three steps, so the turn is in the picture from the moment the map appears.
- * The picture goes in the "junction" field (@7, 265 x 265 PNG); the street strips (@9, @11) stay as they are.
+ * The picture goes in the "junction" field (@7, 265 x 265 PNG: the only size the display draws, 8-dic). lite41 (8-dic): the
+ * roundabout with its exit from 100 m before it, thin street strips, and what is left of the trip as the number on the left.
  */
 final class Page1 {
     private Page1() {}
 
-    static final int TRIP = 0, MAP_FAR = 1, MAP_MID = 2, MAP_NEAR = 3;
-    static final String[] NAMES = {"viaje", "mapa lejos", "mapa medio", "mapa cerca"};
+    static final int TRIP = 0, MAP_FAR = 1, MAP_MID = 2, MAP_NEAR = 3, ROUNDABOUT = 4;
+    static final String[] NAMES = {"viaje", "mapa lejos", "mapa medio", "mapa cerca", "rotonda"};
+
+    /** 8-dic: the roundabout with its exit number from this many metres before it until out of it. */
+    static final double ROUNDABOUT_FROM = 100;
 
     /** Distance to the next manoeuvre where each step starts (metres). */
     static final double TRIP_ABOVE = 500, MID_BELOW = 200, NEAR_BELOW = 100;
@@ -48,9 +52,59 @@ final class Page1 {
      * @param prev      the step shown last time (-1: none yet)
      * @param sameTurn  the next manoeuvre is the same one as last time (false after passing one or with a new route)
      */
+    /**
+     * The number on the left of page 1 (the "blocks" field, @4, the display draws it without a unit), 8-dic: what is left of the
+     * trip in whole kilometres, 0 below one kilometre (the display shows "0" or "-").
+     */
+    static int blocks(double remainingMetres) {
+        if (remainingMetres < 1000) return 0;
+        return (int) Math.min(65535, Math.round(remainingMetres / 1000.0));
+    }
+
+    /**
+     * The roundabout to draw now, as an index into turns ({metres, near icon, far icon, exit}), or -1: the next manoeuvre when it is a
+     * roundabout ROUNDABOUT_FROM metres away or less, or the last one while still going round it (to where the route leaves the ring
+     * when known, otherwise about 30 m plus 25 m an exit).
+     * @param next index of the next manoeuvre (turns.length at the end)
+     * @param s    metres along the route
+     * @param ringOut where the route leaves the ring of turn `next - 1` (metres), or NaN if not known
+     */
+    static int roundabout(int[][] turns, int next, double s, double ringOut) {
+        if (next > 0 && next - 1 < turns.length) {
+            int[] last = turns[next - 1];
+            double keep = Double.isNaN(ringOut) ? last[0] + 30 + 25 * Math.max(1, last[3]) : ringOut + 10;
+            if (last[3] > 0 && s <= keep) return next - 1;
+        }
+        if (next < turns.length && turns[next][3] > 0 && turns[next][0] - s <= ROUNDABOUT_FROM) return next;
+        return -1;
+    }
+
+    /** A manoeuvre in a few words for the strips and the trip card: "a la derecha", "rotonda, 2ª salida", "destino"... */
+    static String shortText(int icon, int exit) {
+        int[] sh = NavMap.shape(icon);
+        switch (sh[0]) {
+            case 1: case 2: return "cambio de sentido";
+            case 3: return exit > 0 ? "rotonda, " + exit + "ª salida" : "rotonda";
+            case 4: return "destino";
+            default:
+                int a = sh[1], abs = Math.abs(a);
+                String side = a < 0 ? "izquierda" : "derecha";
+                if (abs <= 10) return "recto";
+                if (abs <= 25) return "mantente a la " + side;
+                if (abs <= 45) return "ligeramente a la " + side;
+                if (abs <= 100) return "a la " + side;
+                return "bruscamente a la " + side;
+        }
+    }
+
+    /** The text with its first letter in capitals. */
+    static String capital(String t) {
+        return t == null || t.isEmpty() ? t : Character.toUpperCase(t.charAt(0)) + t.substring(1);
+    }
+
     static int mode(double toTurn, double sinceTurn, int prev, boolean sameTurn) {
         int m = plain(toTurn);
-        if (prev < 0) return m;
+        if (prev < 0 || prev == ROUNDABOUT) return m;
         // just past a manoeuvre: keep the map a little longer (the next one may be far away)
         if (sinceTurn < KEEP_AFTER_TURN && prev >= MAP_FAR) return Math.max(m, prev);
         if (!sameTurn || m >= prev) return m;          // closer: at once
