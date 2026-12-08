@@ -35,7 +35,8 @@ public class RoundaboutsManualTest {
                 turns.append(Arrays.toString(t)).append(' ');
                 if (t[1] == 27 && t[3] > 0) roundabout = true;
             }
-            System.out.printf("%s: %.0f m, turns (at, near icon, far icon, exit): %s%n", noMotorways ? "moto-nohw" : "moto", r.route.total, turns);
+            System.out.printf("%s: %.0f m, turns (at, near icon, far icon, exit): %s%s%n", noMotorways ? "moto-nohw" : "moto", r.route.total, turns,
+                    r.roundabouts == null ? "" : " / " + r.roundabouts);
             assertTrue("a roundabout with its exit", roundabout);
         }
     }
