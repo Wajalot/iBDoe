@@ -4239,7 +4239,12 @@ public final class NoodoeService extends Service {
                     updateState("Device is not paired", false);
                     return;
                 }
-                adapter.cancelDiscovery();
+                try {
+                    adapter.cancelDiscovery();
+                } catch (SecurityException noScanPermission) {
+                    // only an optimisation (we never scan): without the "nearby devices" scan permission, connect anyway
+                    log("Connect: cannot cancel discovery without BLUETOOTH_SCAN; connecting anyway");
+                }
                 updateState("SPP connecting (attempt " + attempt + ")", false);
                 candidate = device.createRfcommSocketToServiceRecord(SPP_UUID);
                 socket = candidate;
