@@ -476,7 +476,7 @@ public final class NoodoeService extends Service {
         int generation = connectionGeneration.incrementAndGet();
         clearNavigationSessionState();
         closeSocket();
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             try {
                 connectWithRetries(address, generation);
             } finally {
@@ -490,7 +490,7 @@ public final class NoodoeService extends Service {
         aclConnectedRecently = false;
         connectionGeneration.incrementAndGet();
         cancelFuture(lightOffFuture);
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             stopNavigationSessionInternal("disconnect cleanup");
             closeSocket();
             updateState("Disconnected by user", false);
@@ -524,7 +524,7 @@ public final class NoodoeService extends Service {
         int generation = connectionGeneration.get();
         BluetoothSocket pollingSocket = socket;
         try {
-            commandExecutor.execute(() -> {
+            runOnCommands(() -> {
                 try {
                     if (!connected || generation != connectionGeneration.get()
                             || socket != pollingSocket || transferOperationClaimed.get()
@@ -596,7 +596,7 @@ public final class NoodoeService extends Service {
 
     /** Test 1: only the built-in arrow + distance (no files). Tells whether the navigation screen appears at all. */
     public void sendNavTestArrow() {
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("arrow")) return;
             if (!startNavigationSessionInternal()) return;
             byte[] payload = CandidatePayloads.navigation(200, 1, NAV_ICON_LEFT,
@@ -610,7 +610,7 @@ public final class NoodoeService extends Service {
 
     /** Test 2: upload one 480x480 round JPEG map and reference it as the 2D map. One upload per press. */
     public void sendNavTestMap() {
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("map")) return;
             ContentGenerator.GeneratedFile map;
             try {
@@ -660,7 +660,7 @@ public final class NoodoeService extends Service {
             setTransferStatus("Navegación: la ruta simulada ya está en marcha");
             return;
         }
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("replay")) return;
             if (!startNavigationSessionInternal()) return;
             navReplayRunning = true;
@@ -676,7 +676,7 @@ public final class NoodoeService extends Service {
                     final int distance = next[0], icon = next[1], at = travelled;
                     java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean();
                     java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-                    commandExecutor.execute(() -> {
+                    runOnCommands(() -> {
                         try {
                             ok.set(navReplayRunning && sendCommandDirect(0x08, CommandFrame.NOTIFY, payload, 0,
                                     "NAV_REPLAY at=" + at + " m icon=" + icon + " remaining=" + distance));
@@ -713,7 +713,7 @@ public final class NoodoeService extends Service {
             setTransferStatus("Navegación: ya hay una prueba en marcha");
             return;
         }
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("icon sweep")) return;
             if (!startNavigationSessionInternal()) return;
             navReplayRunning = true;
@@ -725,7 +725,7 @@ public final class NoodoeService extends Service {
                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, 0, false, 0, 0, 0xFF);
                     java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean();
                     java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-                    commandExecutor.execute(() -> {
+                    runOnCommands(() -> {
                         try {
                             ok.set(navReplayRunning && sendCommandDirect(0x08, CommandFrame.NOTIFY, payload, 0,
                                     "NAV_ICON_SWEEP icon=" + value));
@@ -772,7 +772,7 @@ public final class NoodoeService extends Service {
             setTransferStatus("Navegación: ya hay una prueba en marcha");
             return;
         }
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("map variants")) return;
             ContentGenerator.GeneratedFile map;
             try {
@@ -823,7 +823,7 @@ public final class NoodoeService extends Service {
                     final String label = "NAV_MAP_VARIANT " + (n + 1) + ": " + v[0];
                     java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean();
                     java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-                    commandExecutor.execute(() -> {
+                    runOnCommands(() -> {
                         try {
                             ok.set(navReplayRunning && sendCommandDirect(0x08, CommandFrame.NOTIFY, payload, 0, label));
                         } finally { done.countDown(); }
@@ -854,7 +854,7 @@ public final class NoodoeService extends Service {
             setTransferStatus("Navegación: ya hay una prueba en marcha");
             return;
         }
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             if (!navExperimentAllowed("moving map")) return;
             if (!startNavigationSessionInternal()) return;
             navReplayRunning = true;
@@ -870,7 +870,7 @@ public final class NoodoeService extends Service {
                     final int fileId = 1 + (n % 4);
                     java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean();
                     java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-                    commandExecutor.execute(() -> {
+                    runOnCommands(() -> {
                         try {
                             if (!navReplayRunning) return;
                             int res = getResources().getIdentifier(String.format(Locale.US, "nav_frame_%02d", frame),
@@ -2515,6 +2515,9 @@ public final class NoodoeService extends Service {
         return new double[]{ORIGIN_LAT + n / NavMap.M_PER_DEG_LAT, ORIGIN_LON + e / NavMap.M_PER_DEG_LON};
     }
 
+    /** After arriving, this far from the destination ends the navigation (m; 10-dic). */
+    static final double LEFT_DESTINATION = 300;
+
     /** Off the route by more than this for LIVE_OFF_TICKS seconds in a row = route lost (GPS noise is a few metres). */
     private static final double LIVE_OFF_METERS = 30;
     /** Designed routes (GPX): closer than this to the start, it starts there; off the route this far, the rider is asked. */
@@ -3327,6 +3330,8 @@ public final class NoodoeService extends Service {
                 long lastStatusMs = 0;
                 long noLostUntil = 0, lastFixLog = 0;
                 double sp = 0, curSpeed = rehearsal ? 12 : 0, movedSince = 0;
+                Eta eta = new Eta(); // 10-dic: the arrival steady (with the speed of the moment it danced every second)
+                long lastBlocks = 0;
                 long lastTickMs = SystemClock.elapsedRealtime(), recalcAt = 0;
                 String curName = null, nextName = null, lastStreet = null;
                 long skipMask = 0;
@@ -3468,6 +3473,8 @@ public final class NoodoeService extends Service {
                     if (rehearsal) {
                         if (tick > 0) rider.s += curSpeed * dt;
                         pos = rider.pos(); heading = rider.heading();
+                        // phone only (no page 4 to end it): the rider rides away from the destination after arriving, 40 m a second
+                        if (phoneOnly && arrived) pos = new double[]{pos[0] + 40 * (tick - arrivedTick), pos[1]};
                     } else {
                         android.location.Location f = gpsFix;
                         if (f != null && f.getAccuracy() > 50) {
@@ -3497,8 +3504,12 @@ public final class NoodoeService extends Service {
                     // progress along the route, route lost and recalculation (real engine, in the background). Only a little ahead of the last
                     // progress (what he can have ridden since, plus a margin): a loop or an out-and-back route also passes near here later on
                     movedSince += curSpeed * dt;
+                    eta.ride(curSpeed, dt);
+                    long wallNow = System.currentTimeMillis();
                     double[] pr = route.projectAhead(pos[0], pos[1], sp, 300 + 2 * movedSince);
-                    if (!lost) {
+                    // once at the destination nothing is "lost" any more (10-dic: riding on after arriving it said "Te has salido de
+                    // la ruta" and "Haz un cambio de sentido" twice); going away from it ends the navigation, further down
+                    if (!lost && !arrived) {
                         if (pr[1] <= LIVE_OFF_METERS) { sp = pr[0]; offTicks = 0; joined = true; movedSince = 0; } else offTicks++;
                         // before reaching the route for the first time (start from a garage, a car park...) only a long way away counts as lost;
                         // right after a new route a bigger margin avoids a loop of recalculations
@@ -3522,7 +3533,7 @@ public final class NoodoeService extends Service {
                     int closuresNow = closuresVersion.get();
                     if (closuresNow != closuresSeen) {
                         closuresSeen = closuresNow;
-                        if (!lost && mode != NAV_GPX) {
+                        if (!lost && !arrived && mode != NAV_GPX) {
                             List<Closures.Closure> hit = Closures.goneThrough(activeClosures(), route, ORIGIN_LAT, ORIGIN_LON, sp + 30, false);
                             if (!hit.isEmpty()) {
                                 lost = true; recalcs++; recalcAt = 0; regenTick = tick - SIM_REGEN_SECONDS;
@@ -3652,15 +3663,19 @@ public final class NoodoeService extends Service {
                         log("GPX named point " + namedN[namedNext] + " at " + Math.round(namedS[namedNext]) + " m");
                         namedNext++;
                     }
-                    // arrival: announce it (the voice does) and stay in navigation; if the rider goes on, the normal recalculation takes over
+                    // arrival: announce it (the voice does) and stay in navigation, quiet: no recalculation and no voice from then on; more
+                    // than 300 m away from the destination, the navigation ends (10-dic)
                     double toEnd = Math.hypot(pos[0] - route.e[route.e.length - 1], pos[1] - route.n[route.n.length - 1]);
-                    if (mode != NAV_TO_START && mode != NAV_REJOIN && !lost && route.atTheEnd(sp, pos[0], pos[1])) {
-                        if (!arrived) {
+                    if (!arrived) {
+                        if (mode != NAV_TO_START && mode != NAV_REJOIN && !lost && route.atTheEnd(sp, pos[0], pos[1])) {
                             arrived = true; arrivedTick = tick; log("LIVE arrived at the destination");
                             page4HintTick = tick + 3; // after "Has llegado a tu destino", which empties the queue of the voice
                         }
-                    } else if (arrived && (lost || (route.total - sp > 60 && toEnd > 60))) {
-                        arrived = false; stillTicks = 0;
+                    } else if (toEnd > LEFT_DESTINATION) {
+                        autoEnd = true;
+                        log(String.format(Locale.US, "LIVE %.0f m away from the destination after arriving: navigation ends", toEnd));
+                        say("Te has alejado del destino. Navegación terminada.");
+                        break;
                     }
                     if (arrived) {
                         stillTicks = (rehearsal || curSpeed < 1.0) ? stillTicks + 1 : 0;
@@ -3804,7 +3819,7 @@ public final class NoodoeService extends Service {
                     if (regen) {
                         double left = Math.max(0, route.total - sp);
                         android.graphics.Bitmap bmp = NavMap.renderOverview(route, roadData, sp, pos, lost,
-                                "quedan " + NavMap.formatDistance(left) + "  ·  " + arrivalClock(left, curSpeed), false);
+                                "quedan " + NavMap.formatDistance(left) + "  ·  " + eta.clock(left, wallNow), false);
                         if (previewsSaved < 4 || (lost && previewsSaved < 6)) {
                             android.graphics.Bitmap pv = NavMap.renderOverview(route, roadData, sp, pos, lost, "quedan " + NavMap.formatDistance(left), true);
                             savePng(previews, pv, String.format(Locale.US, "p3_%03d%s", previewsSaved++, lost ? "L" : ""));
@@ -3842,8 +3857,8 @@ public final class NoodoeService extends Service {
                     // page 2 summary card: at most every 5 s, and only when what it shows changes (stopped: once a minute, the arrival)
                     if (screen && curId != 0 && !lost && tick - sumTick >= 5) {
                         double remaining = route.total - sp;
-                        int minutes = NavMap.minutesLeft(remaining, curSpeed);
-                        String arrival = arrivalClock(remaining, curSpeed);
+                        int minutes = eta.minutes(remaining, wallNow);
+                        String arrival = eta.clock(remaining, wallNow);
                         int[] nn = ReplayRoute.nextFull(turns, (int) route.total, (int) sp);
                         String sk = NavMap.formatDistance(remaining) + "|" + arrival + "|" + minutes + "|" + nn[1] + "|" + nn[2] + "|" + NavMap.formatDistance(nn[0]) + "|" + lastStreet;
                         if (!sk.equals(sumKey)) {
@@ -3878,8 +3893,8 @@ public final class NoodoeService extends Service {
                         int m = rb >= 0 ? Page1.ROUNDABOUT : Page1.mode(nj[0], since, p1Mode, ni == p1Turn && routeGen == p1Gen);
                         p1Turn = ni; p1Gen = routeGen;
                         double remaining = Math.max(0, route.total - sp);
-                        String arrival = arrivalClock(remaining, curSpeed);
-                        int minutes = NavMap.minutesLeft(remaining, curSpeed);
+                        String arrival = eta.clock(remaining, wallNow);
+                        int minutes = eta.minutes(remaining, wallNow);
                         android.graphics.Bitmap pic = null;
                         String what = null;
                         long key = -1;
@@ -3964,7 +3979,8 @@ public final class NoodoeService extends Service {
                         Nav n = new Nav();
                         n.distance = lost ? (mode == NAV_GPX ? (int) Math.round(pr[1]) : 0) : next[0];
                         n.icon = lost ? (mode == NAV_GPX ? 40 : 101) : next[1]; // off a designed route: "turn back" and how far the route is
-                        n.blocks = lost ? 0 : Page1.blocks(route.total - sp); // 8-dic: the number on the left = km left of the trip
+                        if (!lost) lastBlocks = arrived ? 0 : Page1.blocks(route.total - sp);
+                        n.blocks = (int) lastBlocks; // km left of the trip; while recalculating, the last one (10-dic: a dash)
                         int endId = 0;
                         if (endUp > 0) {
                             long onPage4 = page4Since == 0 ? 0 : rehearsal ? (tick - page4Tick) * 1000L : tickStart - page4Since;
@@ -4034,7 +4050,7 @@ public final class NoodoeService extends Service {
                         sn.nextMetres = lost ? -1 : nx[0];
                         sn.nextIcon = lost ? 0 : nx[1];
                         sn.nextExit = nx[2];
-                        sn.etaMin = NavMap.minutesLeft(sn.remaining, curSpeed);
+                        sn.etaMin = eta.minutes(sn.remaining, wallNow);
                         sn.dest = destNow;
                         sn.phoneOnly = phoneOnly;
                         sn.radarText = radarText;
@@ -4240,10 +4256,22 @@ public final class NoodoeService extends Service {
     }
 
     /** Closes the navigation DATA task (RESET then DONE) so the display returns to normal. */
+    /**
+     * Runs on the thread of the commands to the display. When the service is closing that thread is already gone: the work is dropped
+     * (10-dic: closing the test app while it waited for the display's answer threw here and Android showed the app as crashed).
+     */
+    private void runOnCommands(Runnable work) {
+        try {
+            commandExecutor.execute(work);
+        } catch (java.util.concurrent.RejectedExecutionException closing) {
+            log("Commands thread already closed: dropped");
+        }
+    }
+
     public void closeNavTest() {
         navReplayRunning = false;
         guidedRunning = false;
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             resetNavigationSessionInternal("user");
             fireTestFinished();
         });
@@ -4615,7 +4643,7 @@ public final class NoodoeService extends Service {
     }
 
     private void sendCommand(int commandId, int attribute, byte[] payload, String label) {
-        commandExecutor.execute(() -> {
+        runOnCommands(() -> {
             sendCommandDirect(commandId, attribute, payload, 0, label);
         });
     }

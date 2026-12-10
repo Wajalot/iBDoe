@@ -62,7 +62,8 @@ public class Page1Test {
     @Test
     public void theNumberOnTheLeftIsTheKilometresLeft() {
         assertEquals(0, Page1.blocks(0));
-        assertEquals(0, Page1.blocks(999));
+        assertEquals(1, Page1.blocks(3)); // the last kilometre is 1, never the dash of 0 (10-dic)
+        assertEquals(1, Page1.blocks(999));
         assertEquals(1, Page1.blocks(1000));
         assertEquals(1, Page1.blocks(1499));
         assertEquals(2, Page1.blocks(1500));

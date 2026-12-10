@@ -54,11 +54,12 @@ final class Page1 {
      */
     /**
      * The number on the left of page 1 (the "blocks" field, @4, the display draws it without a unit), 8-dic: what is left of the
-     * trip in whole kilometres, 0 below one kilometre (the display shows "0" or "-").
+     * trip in whole kilometres. In the last kilometre 1, not 0: with 0 the display draws a dash, and on the bike it looked like a number
+     * gone missing (10-dic). Only 0 once there is nothing left.
      */
     static int blocks(double remainingMetres) {
-        if (remainingMetres < 1000) return 0;
-        return (int) Math.min(65535, Math.round(remainingMetres / 1000.0));
+        if (remainingMetres < 1) return 0;
+        return (int) Math.max(1, Math.min(65535, Math.round(remainingMetres / 1000.0)));
     }
 
     /**
