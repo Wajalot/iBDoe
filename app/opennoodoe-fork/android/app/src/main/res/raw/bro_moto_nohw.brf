@@ -48,6 +48,10 @@ assign classifier_none        = 1
 assign classifier_ferry       = 2
 
 assign is_avoided_toll_road and  avoid_toll toll=yes
+
+# iBDoe reads the lanes back from the route's messages (BRouter only keeps the tags a profile names): a 50 on a road with one
+# lane each way is not shown (since 2021 that is 30 unless a sign says otherwise). Not used in the costs.
+assign ibdoe_lanes = lanes=1|2|3|4
 assign is_avoided_motorway and avoid_motorways highway=motorway|motorway_link
 
 
