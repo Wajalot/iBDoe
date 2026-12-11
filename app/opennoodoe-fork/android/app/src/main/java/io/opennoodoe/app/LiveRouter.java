@@ -34,12 +34,22 @@ final class LiveRouter {
         String closures;
         /** Roundabouts BRouter had folded into another turn and were given back (for the log), or null. */
         String roundabouts;
+        /** Speed limits of OSM left out as doubtful (for the log), or null. */
+        String limits;
     }
 
     private final File profileDir, segmentDir;
     private final boolean avoidMotorways;
     /** Closed streets in force (only those to avoid matter here). */
     private List<Closures.Closure> closures = new ArrayList<>();
+    /** Spanish rule for the speed limits of OSM (see waysOf). */
+    private boolean spain;
+
+    /** In Spain: a 50 of OSM on a road with one lane each way is not shown (see waysOf). */
+    LiveRouter inSpain(boolean on) {
+        spain = on;
+        return this;
+    }
 
     /** The closed streets the routes must avoid (the active ones; the others are ignored here). */
     LiveRouter withClosures(List<Closures.Closure> active) {
@@ -167,8 +177,10 @@ final class LiveRouter {
             r.metres = track.distance;
             r.route = NavMap.Route.parseAt(gpx, originLat, originLon);
             int[][] turns = turnsOf(gpx, r.route);
-            Ways ways = waysOf(track.aggregateMessages(), r.route);
+            Ways ways = waysOf(track.aggregateMessages(), r.route, spain);
             r.route.limits = ways.limits;
+            if (ways.doubtfulFifty > 0) r.limits = String.format(java.util.Locale.US,
+                    "speed limits: OSM's 50 left out on %.0f m with one lane each way (30 in Spanish towns unless a sign says otherwise)", ways.doubtfulFifty);
             r.route.rings = ways.rings.isEmpty() ? null : ways.rings.toArray(new double[0][]);
             List<double[]> missing = roundaboutsMissing(turns, ways.rings, r.route.total);
             if (!missing.isEmpty()) {
@@ -319,9 +331,24 @@ final class LiveRouter {
     static final class Ways {
         final List<double[]> rings = new ArrayList<>();
         double[][] limits;
+        /** Metres where a 50 of OSM was left out as doubtful. */
+        double doubtfulFifty;
     }
 
     private static final Pattern MAXSPEED = Pattern.compile("(?:^| )maxspeed=(\\d+)(?: |$)");
+    private static final Pattern LANES = Pattern.compile("(?:^| )lanes=(\\d+(?:\\.\\d+)?)(?: |$)");
+    private static final Pattern ONE_WAY = Pattern.compile("(?:^| )oneway=(?:yes|1|true|-1|reversible)(?: |$)");
+
+    /**
+     * The way tags say it has one lane each way (lanes=2 both ways, or lanes=1 one way). Only with the lanes tagged: the profiles name
+     * `lanes` so that BRouter keeps it in the messages (it drops the tags a profile does not use).
+     */
+    static boolean oneLaneEachWay(String tags) {
+        Matcher l = LANES.matcher(tags);
+        if (!l.find()) return false;
+        double lanes = Double.parseDouble(l.group(1));
+        return ONE_WAY.matcher(tags).find() ? lanes < 2 : lanes <= 2;
+    }
 
     /**
      * Reads BRouter's messages of a track (one row per stretch of the same way: lon and lat in millionths where it ends, ..., the way
@@ -329,6 +356,15 @@ final class LiveRouter {
      * maxspeed of each stretch.
      */
     static Ways waysOf(List<String> messages, NavMap.Route route) {
+        return waysOf(messages, route, false);
+    }
+
+    /**
+     * spain: since May 2021 a town road with one lane each way is 30 (two or more lanes each way, 50) unless a sign says otherwise, and
+     * OSM still has many 50s from before (10-dic: a long avenue with one lane each way, a 50 in OSM, 30 in fact). Such a 50 is left
+     * out: no sign is better than a wrong one. Never a 30 made up; other countries keep 50 as their usual town limit.
+     */
+    static Ways waysOf(List<String> messages, NavMap.Route route, boolean spain) {
         Ways w = new Ways();
         if (messages == null || route == null) return w;
         List<double[]> limits = new ArrayList<>();
@@ -357,6 +393,10 @@ final class LiveRouter {
             if (!ring && ringIn >= 0) { w.rings.add(new double[]{ringIn, prevEnd}); ringIn = -1; }
             Matcher m = MAXSPEED.matcher(c[9]);
             int kmh = m.find() ? Integer.parseInt(m.group(1)) : 0;
+            if (spain && kmh == 50 && oneLaneEachWay(c[9])) {
+                kmh = 0;
+                w.doubtfulFifty += end - prevEnd;
+            }
             if (kmh > 0) anyLimit = true;
             limits.add(new double[]{end, kmh});
             prevEnd = end;

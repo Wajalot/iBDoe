@@ -142,6 +142,46 @@ public class LiveRouterTest {
         assertEquals(0, r.limitAt(150));
     }
 
+    @Test public void inSpainA50OnARoadWithOneLaneEachWayIsLeftOut() {
+        // 10-dic: an avenue with one lane each way and a 50 in OSM is 30 in fact (the rule since May 2021); its far end has two lanes
+        // each way and keeps the 50
+        NavMap.Route r = routeOf(new double[][]{{0, 0}, {0, 100}, {0, 200}, {0, 300}, {0, 400}, {0, 500}, {0, 600}});
+        java.util.List<String> msgs = java.util.Arrays.asList(
+                row(0, 100, "reversedirection=yes highway=primary surface=asphalt maxspeed=50 lanes=2 oneway=no"),
+                row(0, 200, "highway=primary maxspeed=50 lanes=2 oneway=yes"),
+                row(0, 300, "highway=primary maxspeed=50 lanes=4"),
+                row(0, 400, "highway=primary maxspeed=50"),                 // lanes not tagged: kept
+                row(0, 500, "highway=secondary maxspeed=30 lanes=2"),       // only the 50s
+                row(0, 600, "highway=residential maxspeed=50 lanes=1 oneway=-1"));
+        LiveRouter.Ways w = LiveRouter.waysOf(msgs, r, true);
+        r.limits = w.limits;
+        assertEquals(0, r.limitAt(50));
+        assertEquals(50, r.limitAt(150));
+        assertEquals(50, r.limitAt(250));
+        assertEquals(50, r.limitAt(350));
+        assertEquals(30, r.limitAt(450));
+        assertEquals(0, r.limitAt(550));
+        assertEquals(200, w.doubtfulFifty, 0.5);
+        // elsewhere 50 is the usual town limit: all kept
+        LiveRouter.Ways abroad = LiveRouter.waysOf(msgs, r, false);
+        r.limits = abroad.limits;
+        assertEquals(50, r.limitAt(50));
+        assertEquals(50, r.limitAt(550));
+        assertEquals(0, abroad.doubtfulFifty, 0.01);
+        assertTrue(LiveRouter.oneLaneEachWay("lanes=1.5 oneway=no"));
+        assertFalse(LiveRouter.oneLaneEachWay("lanes=3 oneway=no"));
+        assertTrue(LiveRouter.oneLaneEachWay("reversedirection=yes lanes=2"));    // reversedirection is not oneway: two ways, one lane each
+        assertTrue(LiveRouter.oneLaneEachWay("lanes=1 oneway=yes"));
+    }
+
+    @Test public void theProfilesKeepTheLanesInTheMessages() throws Exception {
+        // BRouter drops from the messages the tags a profile does not name: without this line there would be no lanes to read
+        for (String f : new String[]{"bro_moto.brf", "bro_moto_nohw.brf"}) {
+            String brf = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/main/res/raw/" + f)), "UTF-8");
+            assertTrue(f, brf.contains("assign ibdoe_lanes = lanes="));
+        }
+    }
+
     @Test public void aRoundaboutBRouterFoldedIsGivenBackWithItsExit() {
         // 8-dic: a small roundabout (in at 100, out at 104) came as "slight right" 11 m after it
         java.util.List<double[]> rings = java.util.Collections.singletonList(new double[]{100, 104});

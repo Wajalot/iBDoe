@@ -2261,6 +2261,21 @@ public final class NoodoeService extends Service {
 
     public boolean isAvoidMotorways() { return preferences.getBoolean("avoid_hw", false); }
 
+    /**
+     * The phone is in Spain: the country of the mobile network it is on (no permission needed), or, with no network (no SIM, airplane
+     * mode), the country of the phone's language. Only for the Spanish rule on OSM's speed limits (LiveRouter.waysOf).
+     */
+    boolean inSpain() {
+        String country = "";
+        try {
+            android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+            if (tm != null && tm.getNetworkCountryIso() != null) country = tm.getNetworkCountryIso();
+        } catch (RuntimeException ignored) {
+        }
+        if (country.isEmpty()) country = Locale.getDefault().getCountry();
+        return "es".equalsIgnoreCase(country);
+    }
+
     public void setAvoidMotorways(boolean avoid) {
         avoidMotorways = avoid;
         preferences.edit().putBoolean("avoid_hw", avoid).apply();
@@ -3236,7 +3251,7 @@ public final class NoodoeService extends Service {
                 String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
                 try { navRec = new NavRecorder(new java.io.File(new java.io.File(getExternalFilesDir(null), "navlogs"), stamp)); } catch (java.io.IOException e) { log("LIVE record not available: " + e); }
                 log("LIVE start " + BuildConfig.VERSION_NAME + (rehearsal ? " (rehearsal, simulated rider)" : " (real GPS)") + (phoneOnly ? " PHONE ONLY (nothing to the display)" : "")
-                        + " avoidMotorways=" + isAvoidMotorways() + " radars=" + isRadarOn() + " traffic=" + isTrafficOn());
+                        + " avoidMotorways=" + isAvoidMotorways() + " radars=" + isRadarOn() + " traffic=" + isTrafficOn() + " spain=" + inSpain());
                 NavMap.Roads roadData = null;
                 SimRider rider = null;
                 double[] dest;
@@ -3304,6 +3319,7 @@ public final class NoodoeService extends Service {
                 }
                 log(String.format(Locale.US, "LIVE route %.0f m, %d turns, %d ms", first.route.total, first.turns.length, first.ms));
                 if (first.roundabouts != null) log("LIVE route " + first.roundabouts);
+                if (first.limits != null) log("LIVE route " + first.limits);
                 NavMap.Route route = first.route;
                 int[][] turns = first.turns;
                 final int etaMin = NavMap.minutesLeft(route.total, 11);
@@ -3608,6 +3624,7 @@ public final class NoodoeService extends Service {
                                 if (nr.note != null) log("LIVE new route " + nr.note);
                                 if (nr.closures != null) log("LIVE new route " + nr.closures);
                                 if (nr.roundabouts != null) log("LIVE new route " + nr.roundabouts);
+                                if (nr.limits != null) log("LIVE new route " + nr.limits);
                                 route = nr.route; turns = nr.turns;
                                 sp = route.project(pos[0], pos[1], 0)[0];
                                 lost = false; arrived = false; stillTicks = 0; offTicks = 0; joined = true; noLostUntil = SystemClock.elapsedRealtime() + 12_000; announced = 0; announcedIdx = -1; skipMask = 0; juncKey = -1; routeGen++;
@@ -4208,7 +4225,7 @@ public final class NoodoeService extends Service {
         synchronized (this) {
             if (!profilesReady) { LiveRouter.installProfile(this, profiles); profilesReady = true; }
         }
-        return new LiveRouter(profiles, new java.io.File(base, "segments4"), isAvoidMotorways()).withClosures(activeClosures());
+        return new LiveRouter(profiles, new java.io.File(base, "segments4"), isAvoidMotorways()).withClosures(activeClosures()).inSpain(inSpain());
     }
 
     /** adb: --es routeprobe "lat1,lon1,lat2,lon2": computes a route with the engine on the phone and logs what it gives. */

@@ -61,7 +61,7 @@ android {
             dimension "uso"
             isDefault true
             applicationIdSuffix ".dev"
-            versionNameSuffix "-dev-lite42"
+            versionNameSuffix "-dev-lite43"
         }
         pruebas {
             dimension "uso"
