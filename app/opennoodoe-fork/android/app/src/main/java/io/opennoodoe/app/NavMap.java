@@ -1307,42 +1307,93 @@ final class NavMap {
     }
 
     /**
-     * Page 1 far from the next manoeuvre (> 500 m): arrival, minutes, how much of the trip is done and what comes next (without its
-     * distance: the display shows it on the right; what is left of the trip is the number on the left). Dark rounded square, 265.
+     * Page 1 far from the next manoeuvre (> 500 m): arrival, what is left of the trip, minutes, how much is done and "Luego," with the
+     * next manoeuvre big ({@code next} in small letters, as it goes on from "Luego,"; without its distance: the display shows it on the
+     * right). Dark rounded square, 265. 15-dic: on the bike the old card's
+     * small line was hard to read and half the card was empty; what is left went here from the number on the left of the display
+     * (the display only draws that number near a turn: for it, it is the streets to cross before the turn).
      */
-    static Bitmap renderJourney(String arrival, int minutes, double done, int icon, int exit, String next) {
+    static Bitmap renderJourney(String arrival, int minutes, double done, String left, int icon, int exit, String next) {
         int size = 265;
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setColor(0xFF0E1A2E);
         c.drawRoundRect(new android.graphics.RectF(1, 1, size - 1, size - 1), 22, 22, p);
+        float x0 = 20, x1 = 140;
         p.setTextAlign(Paint.Align.LEFT);
         p.setColor(CARD_TEXT_MUTED);
-        p.setTextSize(14);
+        p.setTextSize(15);
         p.setLetterSpacing(0.08f);
-        c.drawText("LLEGADA", 26, 76, p);
-        c.drawText("TIEMPO", 145, 76, p);
+        c.drawText("LLEGADA", x0 + 1, 34, p);
+        c.drawText("QUEDAN", x1 + 1, 34, p);
         p.setLetterSpacing(0);
         p.setColor(Color.WHITE);
         p.setFakeBoldText(true);
-        p.setTextSize(38);
-        c.drawText(arrival, 24, 114, p);
-        c.drawText(fit(p, minutes + " min", 38, 26, 110), 143, 114, p);
+        c.drawText(fit(p, arrival, 38, 28, x1 - x0 - 8), x0, 72, p);
+        c.drawText(fit(p, left == null ? "" : left, 38, 26, size - 16 - x1), x1, 72, p);
+        // the bar of the trip, and the minutes after it
+        p.setTextSize(24);
+        String mins = minutes + " min";
+        float mw = p.measureText(mins);
+        float bx0 = x0 + 2, bx1 = size - 20 - mw - 12, by = 95;
         p.setFakeBoldText(false);
-        float bx0 = 26, bx1 = 239, by = 134;
         p.setColor(0xFF24344F);
-        c.drawRoundRect(new android.graphics.RectF(bx0, by, bx1, by + 7), 3.5f, 3.5f, p);
+        c.drawRoundRect(new android.graphics.RectF(bx0, by, bx1, by + 9), 4.5f, 4.5f, p);
         p.setColor(0xFF00A9FF);
         float fx = bx0 + (float) (Math.max(0, Math.min(1, done)) * (bx1 - bx0));
-        if (fx > bx0 + 3) c.drawRoundRect(new android.graphics.RectF(bx0, by, fx, by + 7), 3.5f, 3.5f, p);
+        if (fx > bx0 + 4) c.drawRoundRect(new android.graphics.RectF(bx0, by, fx, by + 9), 4.5f, 4.5f, p);
+        p.setColor(Color.WHITE);
+        p.setFakeBoldText(true);
+        c.drawText(mins, size - 20 - mw, by + 10, p);
+        p.setFakeBoldText(false);
         if (icon > 0) {
-            drawArrow(c, 44, 172, 34, icon, exit, 0xFF00A9FF, 0);
-            p.setColor(0xFFDCE6F2);
-            p.setTextSize(18);
-            c.drawText(fit(p, next == null ? "" : next, 18, 13, 175), 70, 179, p);
+            // "Luego," and the next manoeuvre: its arrow and its words in up to two big lines (15-dic: "Luego" says there is
+            // nothing to do until then, and makes it human)
+            p.setColor(0xFF24344F);
+            c.drawLine(x0, 118, size - x0, 118, p);
+            p.setColor(CARD_TEXT_MUTED);
+            p.setTextSize(21);
+            c.drawText("Luego,", x0 + 1, 146, p);
+            float ay = 196, tx = 92;
+            drawArrow(c, 50, ay, 56, icon, exit, 0xFF00A9FF, 0);
+            p.setColor(Color.WHITE);
+            p.setFakeBoldText(true);
+            String[] lines = wrapTwo(p, next == null ? "" : next, 30, 20, size - 16 - tx);
+            if (lines.length == 1) {
+                c.drawText(lines[0], tx, ay + p.getTextSize() * 0.36f, p);
+            } else {
+                float h = p.getTextSize() * 1.1f;
+                c.drawText(lines[0], tx, ay - h / 2 + p.getTextSize() * 0.36f, p);
+                c.drawText(lines[1], tx, ay + h / 2 + p.getTextSize() * 0.36f, p);
+            }
         }
         return bmp;
+    }
+
+    /**
+     * The text in one line if it fits at {@code size}, otherwise in two lines (cut at a space), making the letters smaller down to
+     * {@code minSize} until both fit; the paint keeps the size used. What still does not fit is shortened with "…".
+     */
+    static String[] wrapTwo(Paint p, String text, float size, float minSize, float maxWidth) {
+        for (float s = size; s >= minSize; s -= 1) {
+            p.setTextSize(s);
+            if (p.measureText(text) <= maxWidth) return new String[] {text};
+            String[] best = null;
+            float bestWidth = Float.MAX_VALUE;
+            for (int i = text.indexOf(' '); i > 0; i = text.indexOf(' ', i + 1)) {
+                String a = text.substring(0, i).trim(), b = text.substring(i + 1).trim();
+                float w = Math.max(p.measureText(a), p.measureText(b));
+                // the first line does not end in a little word ("mantente / a la derecha", not "mantente a / la derecha")
+                int lastSpace = a.lastIndexOf(' ');
+                if (a.length() - lastSpace - 1 <= 2 && a.indexOf(' ') > 0) w += maxWidth;
+                if (w <= maxWidth && w < bestWidth) { best = new String[] {a, b}; bestWidth = w; }
+            }
+            if (best != null) return best;
+        }
+        int cut = text.indexOf(' ', text.length() / 2);
+        if (cut < 0) return new String[] {fit(p, text, minSize, minSize, maxWidth)};
+        return new String[] {fit(p, text.substring(0, cut), minSize, minSize, maxWidth), fit(p, text.substring(cut + 1), minSize, minSize, maxWidth)};
     }
 
     /**

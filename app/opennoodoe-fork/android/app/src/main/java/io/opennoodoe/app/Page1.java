@@ -53,13 +53,16 @@ final class Page1 {
      * @param sameTurn  the next manoeuvre is the same one as last time (false after passing one or with a new route)
      */
     /**
-     * The number on the left of page 1 (the "blocks" field, @4, the display draws it without a unit), 8-dic: what is left of the
-     * trip in whole kilometres. In the last kilometre 1, not 0: with 0 the display draws a dash, and on the bike it looked like a number
-     * gone missing (10-dic). Only 0 once there is nothing left.
+     * What is left of the trip on the trip card ("QUEDAN"): under 1 km in hundreds of metres, under 10 km in tenths of a kilometre,
+     * then in whole kilometres (so the card is not sent again for every few metres). 15-dic: it was the number on the left of the
+     * display ("blocks", @4), but the display only draws that number near a turn (for it, the streets to cross before the turn) and
+     * a dash farther away; now that field always goes with 0 (a dash), as the official app when it does not know the streets.
      */
-    static int blocks(double remainingMetres) {
-        if (remainingMetres < 1) return 0;
-        return (int) Math.max(1, Math.min(65535, Math.round(remainingMetres / 1000.0)));
+    static String leftText(double remainingMetres) {
+        double m = Math.max(0, remainingMetres);
+        if (m < 950) return Math.round(m / 100.0) * 100 + " m";
+        if (m < 9950) { long tenths = Math.round(m / 100.0); return tenths / 10 + "," + tenths % 10 + " km"; }
+        return Math.round(m / 1000.0) + " km";
     }
 
     /**

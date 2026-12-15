@@ -60,15 +60,17 @@ public class Page1Test {
     }
 
     @Test
-    public void theNumberOnTheLeftIsTheKilometresLeft() {
-        assertEquals(0, Page1.blocks(0));
-        assertEquals(1, Page1.blocks(3)); // the last kilometre is 1, never the dash of 0 (10-dic)
-        assertEquals(1, Page1.blocks(999));
-        assertEquals(1, Page1.blocks(1000));
-        assertEquals(1, Page1.blocks(1499));
-        assertEquals(2, Page1.blocks(1500));
-        assertEquals(324, Page1.blocks(324_200));
-        assertEquals(65535, Page1.blocks(1e9)); // a u16 on the display
+    public void theTripCardSaysWhatIsLeftInRoundFigures() {
+        assertEquals("0 m", Page1.leftText(0));
+        assertEquals("0 m", Page1.leftText(-5));
+        assertEquals("800 m", Page1.leftText(812));
+        assertEquals("900 m", Page1.leftText(949));
+        assertEquals("1,0 km", Page1.leftText(950)); // never "1000 m"
+        assertEquals("3,1 km", Page1.leftText(3094));
+        assertEquals("1,5 km", Page1.leftText(1450)); // halves go up, also where a double is just under
+        assertEquals("9,9 km", Page1.leftText(9949));
+        assertEquals("10 km", Page1.leftText(9950)); // never "10,0 km"
+        assertEquals("324 km", Page1.leftText(324_200));
     }
 
     @Test

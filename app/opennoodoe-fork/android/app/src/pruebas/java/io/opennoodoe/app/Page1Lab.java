@@ -205,7 +205,7 @@ final class Page1Lab {
             svc.log("P1LAB SELFCHECK FAILED: map pictures too big");
             return false;
         }
-        Bitmap trip = NavMap.renderJourney("18:42", 22, 0.38, 24, 0, "luego, a la derecha");
+        Bitmap trip = NavMap.renderJourney("18:42", 22, 0.38, "12,4 km", 24, 0, "a la derecha");
         Bitmap rb = NavMap.renderRoundabout(2, Double.NaN);
         Bitmap rb3 = NavMap.renderRoundabout(3, -100);
         Bitmap top = NavMap.renderStrip(265, 92, "Calle de prueba con un nombre largo", "después: rotonda, 2ª salida", 0, true);
@@ -500,7 +500,7 @@ final class Page1Lab {
                 NavMap.renderStrip(251, 77, "Calle Recogidas", "llegada 19:27 · 5 min", 0, false), 3, 60);
         if (!alive()) return;
         svc.say("El viaje, lejos del giro.");
-        frame("trip", NavMap.renderJourney("19:27", 6, 0.38, 24, 0, "luego, a la derecha"), NavMap.renderStrip(265, 92, "Calle Recogidas", "después: rotonda, 2ª salida", 0, true),
+        frame("trip", NavMap.renderJourney("19:27", 6, 0.38, "1,9 km", 24, 0, "a la derecha"), NavMap.renderStrip(265, 92, "Calle Recogidas", "después: rotonda, 2ª salida", 0, true),
                 NavMap.renderStrip(251, 77, "Camino de Ronda", "límite del mapa", 50, false), 12, 1200);
         // page 3: the whole route with the green dot; page 4: the countdown
         if (!alive()) return;
@@ -588,7 +588,7 @@ final class Page1Lab {
         int[] first0 = ReplayRoute.nextFull(turns, (int) route.total, 0);
         wait.distance = first0[0];
         wait.icon = first0[1];
-        wait.blocks = Page1.blocks(route.total);
+        wait.blocks = 0; // 15-dic: a dash (the display only draws it near a turn)
         show("P1LAB " + name + " introduction", wait, 12_000);
         while (alive()) {
             long t0 = SystemClock.elapsedRealtime();
@@ -621,7 +621,7 @@ final class Page1Lab {
             } else if (mode == Page1.TRIP) {
                 key = arrival + "|" + minutes + "|" + Math.round(s / route.total * 40) + "|" + next[1] + "|" + next[2];
                 if (mode != prevMode || (!key.equals(tripKey) && now - lastPic >= TRIP_EVERY_MS)) {
-                    pic = NavMap.renderJourney(arrival, minutes, s / route.total, next[1], next[2], "luego, " + Page1.shortText(next[1], next[2]));
+                    pic = NavMap.renderJourney(arrival, minutes, s / route.total, Page1.leftText(route.total - s), next[1], next[2], Page1.shortText(next[1], next[2]));
                 }
             } else if (mode != prevMode || now - lastPic >= MAP_EVERY_MS || NavMap.angleDiff(heading, picHeading) > 25) {
                 pic = NavMap.renderMini(route, roads, s, pos, heading, Page1.MPP[mode], Page1.SIZE, false, false, false);
@@ -673,7 +673,7 @@ final class Page1Lab {
             NoodoeService.Nav n = new NoodoeService.Nav();
             n.distance = next[0];
             n.icon = next[1];
-            n.blocks = Page1.blocks(remaining); // lite41: km left of the trip
+            n.blocks = 0; // 15-dic: a dash, as in iBDoe (the display only draws it near a turn)
             n.nextTurn = curJ;
             n.currentRoad = curC;
             n.nextRoad = curN;
