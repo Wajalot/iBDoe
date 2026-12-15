@@ -260,11 +260,24 @@ public final class MainActivity extends android.app.Activity {
     }
 
     /**
-     * adb rehearsals (nothing is written to the display): --ez drylive true [--ez drylink true] [--ei drydelay 400], --ez drygpx true, --ez dryphone true,
+     * adb rehearsals (nothing is written to the display): --ez drylive true [--ez drylink true] [--ei drydelay 400]
+     * [--es drybegin "status,ms,n": the display answers the n-th NAV BEGIN so, e.g. "10,3000,1" = «Ahora no»], --ez drygpx true, --ez dryphone true,
      * --es routeprobe "lat,lon,lat,lon", --es gpxfile path [--ez gpxreverse true], --ez cleardest true, --es tab navegar|rutas|grabar|obd|ajustes|radares.
      */
     private void handleRehearsal(Intent it) {
         if (it == null || service == null) return;
+        String fakeBegin = it.getStringExtra("drybegin"); // "status,ms,n": the answer of the display to the n-th NAV BEGIN
+        if (fakeBegin != null) {
+            it.removeExtra("drybegin");
+            try {
+                String[] f = fakeBegin.split(",");
+                service.fakeBegin(new int[] {Integer.parseInt(f[0].trim()), Integer.parseInt(f[1].trim()), f.length > 2 ? Integer.parseInt(f[2].trim()) : 1});
+            } catch (RuntimeException bad) {
+                service.fakeBegin(null);
+            }
+        } else if (it.getBooleanExtra("drylive", false) || it.getBooleanExtra("drygpx", false)) {
+            service.fakeBegin(null);
+        }
         if (it.getBooleanExtra("drylive", false)) {
             it.removeExtra("drylive");
             service.dryLinkCut = it.getBooleanExtra("drylink", false);

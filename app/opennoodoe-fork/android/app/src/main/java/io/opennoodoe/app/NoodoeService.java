@@ -2609,8 +2609,10 @@ public final class NoodoeService extends Service {
             beginTimeoutMs = 40_000;
             boolean ok = onExecutor("ask: display question", this::startNavigationSessionInternal, 50);
             beginTimeoutMs = FILE_TASK_TIMEOUT_MS;
-            log("ASK display answer ok=" + ok + " beginStatus=" + lastBeginStatus);
-            display = ok ? Boolean.TRUE : (lastBeginStatus >= 0 ? Boolean.FALSE : null);
+            int answer = lastBeginAnswer();
+            log("ASK display answer ok=" + ok + " beginStatus=" + lastBeginStatus + " after " + lastBeginMs + " ms (" + BeginAnswer.name(answer) + ")");
+            // «Ahora no» and «Anular» = no; no answer, or the display refusing the question, = not known (the phone may have the answer)
+            display = ok ? Boolean.TRUE : answer == BeginAnswer.NO ? Boolean.FALSE : null;
         } else {
             long t0 = SystemClock.elapsedRealtime();
             while (q.answer == null && !liveStop && SystemClock.elapsedRealtime() - t0 < 40_000) sleep(200);
@@ -2622,8 +2624,13 @@ public final class NoodoeService extends Service {
             // no answer on the display (or yes on the phone): the navigation must come back to the display to go on
             say("Para seguir viendo la navegación en la pantalla, elige Sí.");
             beginTimeoutMs = 40_000;
-            onExecutor("ask: reopen navigation", this::startNavigationSessionInternal, 50);
+            boolean back = onExecutor("ask: reopen navigation", this::startNavigationSessionInternal, 50);
             beginTimeoutMs = FILE_TASK_TIMEOUT_MS;
+            if (!back && lastBeginAnswer() == BeginAnswer.NO) {
+                log("ASK the rider said no on the display when it opened again: navigation closed");
+                say("Has dicho que no en la pantalla."); // and at the end of the navigation: "Navegación terminada."
+                liveStop = true;
+            }
         }
         log("ASK result " + result + " for: " + title);
         return result;
@@ -3332,12 +3339,34 @@ public final class NoodoeService extends Service {
                 if (liveStop) return;
                 if (display) navWaiting(NavPhase.ROUTING, "Elige «Sí» en la pantalla de la moto…", false);
                 if (display && !beginOnDisplay("begin")) {
-                    if (!liveStop) say(lastBeginStatus == BEGIN_NO_ANSWER || lastBeginStatus == -1 ? "No has contestado en la pantalla. Fin." : "No se pudo abrir la navegación en la pantalla. Fin.");
+                    // 15-dic: «Ahora no» and «Anular» both close the navigation, and the voice says so
+                    int answer = lastBeginAnswer();
+                    if (!liveStop) say(answer == BeginAnswer.NO ? "Has dicho que no en la pantalla. Navegación cerrada."
+                            : answer == BeginAnswer.NONE ? "No has contestado en la pantalla. Navegación cerrada."
+                            : "La pantalla no ha abierto la navegación. Navegación cerrada.");
+                    log("LIVE end: the navigation did not open on the display (" + BeginAnswer.name(answer) + ")");
                     return;
                 }
                 if (!rehearsal) sayAfter(display ? "Navegación iniciada." : "Navegación iniciada, solo en el móvil.");
                 java.io.File previews = new java.io.File(getExternalFilesDir(null), "navprev");
                 previews.mkdirs();
+                if (rehearsal) {
+                    // the trip card of page 1 with short and long texts, to look at afterwards (files/navprev/card_*.png)
+                    Object[][] cards = {{"18:38", 3100.0, 7, 27, 3}, {"21:05", 128_000.0, 94, 15, 0}, {"09:12", 820.0, 2, 2, 0},
+                            {"18:42", 12_400.0, 22, 40, 0}, {"18:42", 5600.0, 9, 19, 0}, {"07:55", 1450.0, 4, 28, 0}};
+                    StringBuilder sizes = new StringBuilder();
+                    for (int k = 0; k < cards.length; k++) {
+                        Object[] cd = cards[k];
+                        double rem = (Double) cd[1];
+                        int ic = (Integer) cd[3], ex = (Integer) cd[4];
+                        android.graphics.Bitmap card = NavMap.renderJourney((String) cd[0], (Integer) cd[2], 0.35 + 0.1 * k, Page1.leftText(rem), ic, ex, Page1.shortText(ic, ex));
+                        try { sizes.append(' ').append(ContentGenerator.plainPng(card).data.length); }
+                        catch (IllegalStateException tooBig) { sizes.append(" TOO-BIG"); }
+                        savePng(previews, card, "card_" + k);
+                        card.recycle();
+                    }
+                    log("LIVE rehearsal trip cards (bytes):" + sizes);
+                }
                 NavMap.View view = null, ovView = null;
                 int curId = 0, curOv = 0, curSum = 0, sumTick = -99, sumCount = 0, regenTick = 0, regens = 0, failures = 0, tick = 0, previewsSaved = 0;
                 int curJ = 0, curC = 0, curN = 0, juncKey = -1, announced = 0, announcedIdx = -1, routeGen = 0, offTicks = 0, recalcs = 0, gpsMissed = 0;
@@ -3347,7 +3376,6 @@ public final class NoodoeService extends Service {
                 long noLostUntil = 0, lastFixLog = 0;
                 double sp = 0, curSpeed = rehearsal ? 12 : 0, movedSince = 0;
                 Eta eta = new Eta(); // 10-dic: the arrival steady (with the speed of the moment it danced every second)
-                long lastBlocks = 0;
                 long lastTickMs = SystemClock.elapsedRealtime(), recalcAt = 0;
                 String curName = null, nextName = null, lastStreet = null;
                 long skipMask = 0;
@@ -3433,6 +3461,12 @@ public final class NoodoeService extends Service {
                                 view = null; ovView = null; sumTick = -99; juncKey = -1; failures = 0;
                                 log("LINK resume done " + (nowMs - screenLostAt) + " ms after the cut");
                                 say("Navegación de nuevo en la pantalla.");
+                            } else if (lastBeginAnswer() == BeginAnswer.NO) {
+                                // 15-dic: «Ahora no» and «Anular» close the navigation
+                                log("LINK the rider said no on the display (status " + lastBeginStatus + " after " + lastBeginMs + " ms): navigation closed");
+                                say("Has dicho que no en la pantalla."); // and after the loop: "Navegación terminada."
+                                liveStop = true;
+                                break;
                             } else {
                                 screenGiveUp = true;
                                 log("LINK the display did not take the navigation back (status " + lastBeginStatus + "); voice only from now on");
@@ -3928,11 +3962,12 @@ public final class NoodoeService extends Service {
                                 what = "roundabout exit " + t[3] + (Double.isNaN(angle) ? "" : String.format(Locale.US, " angle %.0f", angle));
                             }
                         } else if (m == Page1.TRIP) {
-                            String tk = arrival + "|" + minutes + "|" + Math.round(sp / Math.max(1, route.total) * 40) + "|" + nj[1] + "|" + nj[2];
+                            String left = Page1.leftText(remaining);
+                            String tk = arrival + "|" + left + "|" + minutes + "|" + Math.round(sp / Math.max(1, route.total) * 40) + "|" + nj[1] + "|" + nj[2];
                             if (p1Mode != m || (!tk.equals(p1TripKey) && tickStart - p1At >= 3000)) {
-                                pic = NavMap.renderJourney(arrival, minutes, sp / Math.max(1, route.total), nj[1], nj[2], "luego, " + Page1.shortText(nj[1], nj[2]));
+                                pic = NavMap.renderJourney(arrival, minutes, sp / Math.max(1, route.total), left, nj[1], nj[2], Page1.shortText(nj[1], nj[2]));
                                 p1TripKey = tk;
-                                what = "trip " + arrival + " " + minutes + " min";
+                                what = "trip " + arrival + " " + left + " " + minutes + " min";
                             }
                         } else {
                             double movedM = p1Pos == null ? Double.MAX_VALUE : Math.hypot(pos[0] - p1Pos[0], pos[1] - p1Pos[1]);
@@ -3996,8 +4031,7 @@ public final class NoodoeService extends Service {
                         Nav n = new Nav();
                         n.distance = lost ? (mode == NAV_GPX ? (int) Math.round(pr[1]) : 0) : next[0];
                         n.icon = lost ? (mode == NAV_GPX ? 40 : 101) : next[1]; // off a designed route: "turn back" and how far the route is
-                        if (!lost) lastBlocks = arrived ? 0 : Page1.blocks(route.total - sp);
-                        n.blocks = (int) lastBlocks; // km left of the trip; while recalculating, the last one (10-dic: a dash)
+                        n.blocks = 0; // a dash: for the display it is the streets to cross before the turn (15-dic); what is left is on the trip card
                         int endId = 0;
                         if (endUp > 0) {
                             long onPage4 = page4Since == 0 ? 0 : rehearsal ? (tick - page4Tick) * 1000L : tickStart - page4Since;
@@ -4747,16 +4781,26 @@ public final class NoodoeService extends Service {
     private volatile long beginTimeoutMs = FILE_TASK_TIMEOUT_MS;
     /** Status of the last NAV BEGIN reply: 0 = the rider chose Sí; another value = something else; -1 = no reply (timeout). */
     private volatile int lastBeginStatus = -2;
+    /** How long the last NAV BEGIN took to get its reply (with the status, it tells «Ahora no» from no answer: {@link BeginAnswer}). */
+    private volatile long lastBeginMs;
 
-    /** Status the display gives to NAV BEGIN when nobody answered its question in time (about 10 s; 4-dic: Sí at 10.5 s got in, 10.7 s did not). */
-    private static final int BEGIN_NO_ANSWER = 10;
+    /** What the rider answered to the last NAV BEGIN ({@link BeginAnswer}). */
+    int lastBeginAnswer() {
+        return BeginAnswer.of(lastBeginStatus, lastBeginMs);
+    }
 
-    /** NAV BEGIN asked again (3 times in all) when the rider does not answer on the display; a "no" there (another status) is not asked again. */
     /**
-     * The navigation opened again on the display after a cut. 8-dic: 8 s after a cut the BEGIN came back at once with status 5
-     * (INVALID_STATE) and the display sent its key ON (0xC3) and 0xC1 2-5 s later: it was not ready yet. So wait until it speaks
-     * after the cut (or 8 s), a little more, and on status 5 try again (up to 4 times, 3 s apart) before going on by voice only.
+     * Rehearsal only (adb --es drybegin "status,ms,n"): the n-th NAV BEGIN of the rehearsal gets this status after this time instead
+     * of the false OK (e.g. "10,3000,1" = «Ahora no» to the first question, "15,3600,2" = «Anular» when the display comes back).
      */
+    private volatile int[] dryBeginFake;
+    private volatile int dryBeginCount;
+
+    void fakeBegin(int[] statusMsNth) {
+        dryBeginFake = statusMsNth;
+        dryBeginCount = 0;
+    }
+
     /** Arrival clock "HH:MM" for what is left at this speed (3 m/s at least, as the minutes). */
     static String arrivalClock(double remainingMetres, double speedMs) {
         java.util.Calendar eta = java.util.Calendar.getInstance();
@@ -4773,6 +4817,11 @@ public final class NoodoeService extends Service {
         }
     }
 
+    /**
+     * The navigation opened again on the display after a cut. 8-dic: 8 s after a cut the BEGIN came back at once with status 5
+     * (INVALID_STATE) and the display sent its key ON (0xC3) and 0xC1 2-5 s later: it was not ready yet. So wait until it speaks
+     * after the cut (or 8 s), a little more, and on status 5 try again (up to 4 times, 3 s apart) before going on by voice only.
+     */
     boolean reopenOnDisplay(long cutAt) {
         if (!dryRun) {
             long until = SystemClock.elapsedRealtime() + 8_000;
@@ -4789,13 +4838,17 @@ public final class NoodoeService extends Service {
         return false;
     }
 
+    /**
+     * NAV BEGIN, asked again (3 times in all) when the rider does not answer on the display; when he says no there («Ahora no» or
+     * «Anular»), or the display refuses it, it is not asked again.
+     */
     boolean beginOnDisplay(String what) {
         for (int attempt = 1; attempt <= 3; attempt++) {
             lastBeginStatus = -2;
             if (onExecutor(what, this::startNavigationSessionInternal, 28)) return true;
-            boolean noAnswer = lastBeginStatus == BEGIN_NO_ANSWER || lastBeginStatus == -1;
-            log("NAV BEGIN " + what + " attempt " + attempt + " failed, status=" + lastBeginStatus + (noAnswer ? " (no answer)" : ""));
-            if (!noAnswer || attempt == 3 || liveStop || !guidedRunning || !(connected || dryRun)) return false;
+            int answer = lastBeginAnswer();
+            log("NAV BEGIN " + what + " attempt " + attempt + " failed, status=" + lastBeginStatus + " after " + lastBeginMs + " ms (" + BeginAnswer.name(answer) + ")");
+            if (answer != BeginAnswer.NONE || attempt == 3 || liveStop || !guidedRunning || !(connected || dryRun)) return false;
             say("No has contestado en la pantalla. Te lo pregunto otra vez: elige Sí.");
             sleep(1500);
         }
@@ -4813,10 +4866,24 @@ public final class NoodoeService extends Service {
         }
         int task = nextTaskId();
         setTransferStatus("Navigation: starting persistent DATA task " + task);
+        int[] fake = dryRun ? dryBeginFake : null;
+        if (fake != null && ++dryBeginCount == fake[2]) {
+            // rehearsal: the answer asked for on the command line, after its time
+            sleep(Math.min(fake[1], 12_000));
+            lastBeginMs = fake[1];
+            lastBeginStatus = fake[0];
+            log("NAV BEGIN (rehearsal) the display answers status " + fake[0] + " after " + fake[1] + " ms");
+            if (fake[0] != 0) {
+                setTransferStatus("Navigation BEGIN failed, status=" + fake[0]);
+                return false;
+            }
+        }
+        long sentAt = SystemClock.elapsedRealtime();
         byte[] reply = sendAndAwait(0x0A, CommandFrame.WRITE,
                 FileTransferPayloads.negotiate(task, FileTransferPayloads.TYPE_DATA,
                         LOCATION_NAVIGATION, 0, FileTransferPayloads.BEGIN, new byte[16]), 0,
                 "NAV BEGIN", beginTimeoutMs);
+        if (fake == null || dryBeginCount != fake[2]) lastBeginMs = SystemClock.elapsedRealtime() - sentAt;
         lastBeginStatus = reply == null ? -1 : status(reply);
         if (!replyStatusOk(reply)) {
             setTransferStatus("Navigation BEGIN failed, status="
