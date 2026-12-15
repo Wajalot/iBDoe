@@ -75,16 +75,22 @@ final class ObdUi {
     private ImageView gauge;
     private final Gauge tabGauge = new Gauge();
     private final TextView[] tiles = new TextView[TILES.length];
-    private String adapterKey = "", listKey = "";
+    private String adapterKey = "", listKey; // null: the list not drawn yet
     private final Map<String, String> lines = new HashMap<>(); // the line of each recording in the list, worked out once
 
     View buildTab() {
         LinearLayout p = a.page();
         LinearLayout h = Ui.row(a);
         h.setPadding(0, dp(8), 0, dp(10));
-        h.addView(Ui.big(a, "OBD2", 30, Ui.TEXT), Ui.weight(1));
+        TextView title = Ui.big(a, "OBD2", 30, Ui.TEXT);
+        title.setSingleLine(true);
+        h.addView(title);
+        h.addView(new View(a), gap());
         chip = Ui.chip(a, "Sin conectar", Ui.I_PLUG, Ui.MUTED, Ui.SURFACE);
-        h.addView(chip);
+        chip.setSingleLine(true);
+        chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chip.setMaxWidth(dp(240));
+        h.addView(chip, Ui.margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT), dp(10), 0, 0, 0));
         p.addView(h);
 
         // ---- not connected
@@ -163,7 +169,7 @@ final class ObdUi {
                 row = Ui.row(a);
                 liveBox.addView(row, Ui.margins(Ui.matchWrap(), 0, dp(8), 0, 0));
             }
-            tiles[i] = tile(row, TILES[i] == Obd.SHORT_TRIM ? "Mezcla corta / larga" : TILES[i].name);
+            tiles[i] = tile(row, TILES[i] == Obd.SHORT_TRIM ? "Mezcla corta / larga" : label(TILES[i]));
         }
 
         codesButton = Ui.button(a, "Códigos de avería", Ui.I_WARN, Ui.ALERT, v -> openCodes(true));
@@ -187,11 +193,8 @@ final class ObdUi {
         p.addView(liveBox);
 
         // ---- the recordings, in both
-        LinearLayout lh = Ui.row(a);
-        lh.addView(Ui.section(a, "Grabaciones de datos"), Ui.weight(1));
         recCount = Ui.text(a, "", 13, Ui.MUTED, true);
-        lh.addView(recCount);
-        p.addView(lh);
+        p.addView(headed("Grabaciones de datos", recCount));
         LinearLayout lc = Ui.card(a);
         recordingsBox = vbox();
         lc.addView(recordingsBox);
@@ -241,6 +244,22 @@ final class ObdUi {
         boolean first = parent.getChildCount() == 0;
         parent.addView(t, Ui.margins(Ui.weight(1), first ? 0 : dp(4), 0, first ? dp(4) : 0, 0));
         return v;
+    }
+
+    /** Room that stretches sideways only (a bare View with WRAP_CONTENT takes all the height it is offered). */
+    private static LinearLayout.LayoutParams gap() { return new LinearLayout.LayoutParams(0, 0, 1); }
+
+    /** The name on a tile ("Avance del encendido" does not fit). */
+    private static String label(Obd.Data d) { return d == Obd.ADVANCE ? "Avance" : d.name; }
+
+    /** A heading with a number on its right, both on the same line. */
+    private LinearLayout headed(String title, TextView count) {
+        LinearLayout h = Ui.row(a);
+        h.setGravity(Gravity.BOTTOM);
+        h.addView(Ui.section(a, title), Ui.weight(1));
+        count.setPadding(0, 0, dp(4), dp(8));
+        h.addView(count);
+        return h;
     }
 
     /** "91 °C" with the unit smaller and muted. */
@@ -400,7 +419,7 @@ final class ObdUi {
                 String line;
                 try { line = listLine(ObdTrip.summarize(ObdTrip.read(f))); } catch (Exception e) { line = "No se puede leer"; }
                 final String l = line;
-                a.runOnUiThread(() -> { lines.put(f.getName(), l); listKey = ""; });
+                a.runOnUiThread(() -> { lines.put(f.getName(), l); listKey = null; });
             }
         });
     }
@@ -609,7 +628,7 @@ final class ObdUi {
             readText.setText(reading ? "Un momento: se preguntan entre dos lecturas de los datos." : o.connected() ? "Pulsa el botón de arriba a la derecha para leerlos." : "Conecta el adaptador para leerlos.");
         } else {
             boolean on = c.mil == 1;
-            milIcon.setImageDrawable(new Ui.Icon(Ui.I_WARN, c.mil < 0 ? Ui.MUTED : on ? Ui.RED : Ui.GREEN));
+            milIcon.setImageDrawable(c.mil == 0 ? new Ui.Icon(Ui.I_SHIELD, Ui.GREEN) : new Ui.Icon(Ui.I_WARN, on ? Ui.RED : Ui.MUTED));
             milText.setText("Testigo de avería: " + (c.mil < 0 ? "la moto no lo dice" : on ? "encendido" : "apagado"));
             readText.setText(reading ? "Leyendo otra vez…" : "Leídos " + when(c.when).toLowerCase(ES).replace(" · ", " a las "));
         }
@@ -621,10 +640,8 @@ final class ObdUi {
     }
 
     private void codeSection(String title, List<String> codes) {
-        LinearLayout h = Ui.row(a);
-        h.addView(Ui.section(a, title), Ui.weight(1));
-        if (codes != null) h.addView(Ui.text(a, String.valueOf(codes.size()), 13, codes.isEmpty() ? Ui.MUTED : Ui.RED_SOFT, true));
-        codesBox.addView(h);
+        TextView n = Ui.text(a, codes == null ? "" : String.valueOf(codes.size()), 13, codes == null || codes.isEmpty() ? Ui.MUTED : Ui.RED_SOFT, true);
+        codesBox.addView(headed(title, n));
         LinearLayout card = Ui.card(a);
         if (codes == null || codes.isEmpty()) {
             TextView t = Ui.text(a, codes == null ? "La moto no contesta a esta consulta" : "Ninguno", 13.5f, Ui.MUTED, false);
@@ -723,7 +740,7 @@ final class ObdUi {
         String[][] t = {
                 {"Duración", sm.seconds < 60 ? String.valueOf(sm.seconds) : String.valueOf(Math.round(sm.seconds / 60.0)), sm.seconds < 60 ? "s" : "min"},
                 {bikeKm ? "Distancia (moto)" : "Distancia (GPS)", dec1(bikeKm ? sm.obdKm : sm.gpsKm), "km"},
-                {Double.isNaN(sm.maxObd) ? "Velocidad máx. (GPS)" : "Velocidad máx. (moto)", whole(Double.isNaN(sm.maxObd) ? sm.maxGps : sm.maxObd), "km/h"},
+                {Double.isNaN(sm.maxObd) ? "Vel. máx. (GPS)" : "Vel. máx. (moto)", whole(Double.isNaN(sm.maxObd) ? sm.maxGps : sm.maxObd), "km/h"},
                 {"Vueltas máximas", Obd.RPM.format(sm.rpmMax), "rpm"},
                 {"Vueltas de media", Obd.RPM.format(sm.rpmMean), "rpm"},
                 {"Refrigerante", Double.isNaN(sm.coolMin) ? "—" : Math.round(sm.coolMin) + " → " + Math.round(sm.coolMax), "°C"}};
@@ -754,14 +771,16 @@ final class ObdUi {
             lead = "No hay bastantes datos con las dos velocidades a la vez para compararlas (hace falta más de 300 m con el GPS y la moto).";
         } else {
             long pct = Math.round(sm.diffPct);
-            lead = "Donde hay los dos datos (" + Math.round(sm.bothSeconds / 60.0) + " de los " + Math.round(sm.seconds / 60.0) + " min), la moto marca "
+            boolean secs = sm.seconds < 120;
+            lead = "Donde hay los dos datos (" + (secs ? sm.bothSeconds + " de los " + sm.seconds + " s" : Math.round(sm.bothSeconds / 60.0) + " de los "
+                    + Math.round(sm.seconds / 60.0) + " min") + "), la moto marca "
                     + (pct == 0 ? "lo mismo que el GPS." : "un " + Math.abs(pct) + " % " + (pct > 0 ? "más" : "menos") + " que el GPS.");
         }
         cmp.addView(Ui.text(a, lead, 14, Ui.TEXT, false));
         if (!Double.isNaN(sm.diffPct)) {
             cmp.addView(tableRow(new String[]{"", "GPS", "Moto", "Diferencia"}, true));
             cmp.addView(tableRow(new String[]{"Distancia", dec1(sm.bothGpsKm) + " km", dec1(sm.bothObdKm) + " km", signedPct(sm.diffPct)}, false));
-            if (!Double.isNaN(sm.meanGps)) cmp.addView(tableRow(new String[]{"Media en marcha", dec1(sm.meanGps) + " km/h", dec1(sm.meanObd) + " km/h",
+            if (!Double.isNaN(sm.meanGps)) cmp.addView(tableRow(new String[]{"Media en marcha", whole(sm.meanGps) + " km/h", whole(sm.meanObd) + " km/h",
                     signedPct((sm.meanObd / sm.meanGps - 1) * 100)}, false));
         }
         summaryBox.addView(cmp);
@@ -778,10 +797,10 @@ final class ObdUi {
             summaryBox.addView(iv, Ui.matchWrap());
         }
 
-        LinearLayout btns = Ui.row(a);
-        btns.addView(Ui.button(a, "Exportar CSV", Ui.I_SHARE, Ui.SECONDARY, v -> exportCsv(f)), Ui.margins(new LinearLayout.LayoutParams(0, dp(52), 1), 0, 0, dp(4), 0));
-        btns.addView(Ui.button(a, "Borrar grabación", Ui.I_TRASH, Ui.DANGER, v -> askDelete(f)), Ui.margins(new LinearLayout.LayoutParams(0, dp(52), 1), dp(4), 0, 0, 0));
-        summaryBox.addView(btns, Ui.margins(Ui.matchWrap(), 0, dp(18), 0, 0));
+        summaryBox.addView(Ui.button(a, "Exportar CSV", Ui.I_SHARE, Ui.SECONDARY, v -> exportCsv(f)),
+                Ui.margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)), 0, dp(18), 0, 0));
+        summaryBox.addView(Ui.button(a, "Borrar grabación", Ui.I_TRASH, Ui.DANGER, v -> askDelete(f)),
+                Ui.margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)), 0, dp(8), 0, 0));
         TextView note = Ui.text(a, "El CSV lleva un dato por segundo: la hora, la posición y la velocidad del GPS y todo lo que dio la moto.", 12.5f, Ui.DIM, false);
         note.setPadding(dp(4), dp(10), dp(4), 0);
         summaryBox.addView(note);
@@ -794,6 +813,7 @@ final class ObdUi {
         for (int i = 0; i < cells.length; i++) {
             TextView t = Ui.text(a, cells[i], head ? 12 : 13.5f, head ? Ui.MUTED : i == 0 ? Ui.MUTED : Ui.TEXT, !head && i > 0);
             t.setGravity(i == 0 ? Gravity.START : Gravity.END);
+            if (i > 0) t.setSingleLine(true);
             if (head && i == 1) t.setTextColor(ObdCharts.BLUE);
             if (head && i == 2) t.setTextColor(ObdCharts.ORANGE);
             r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w[i]));
@@ -824,7 +844,7 @@ final class ObdUi {
                 .setPositiveButton("Borrar", (d, w) -> {
                     if (!f.delete()) toast("No se pudo borrar.");
                     lines.remove(f.getName());
-                    listKey = "";
+                    listKey = null;
                     closeSub();
                 })
                 .setNegativeButton("Cancelar", null).show();
@@ -881,7 +901,7 @@ final class ObdUi {
         h.addView(Ui.big(a, "OBD2", 26, Ui.TEXT));
         fRec = Ui.chip(a, "Grabando", "*O12 12 6", Ui.MAGENTA_SOFT, Ui.MAGENTA_DARK);
         h.addView(fRec, Ui.margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT), dp(10), 0, 0, 0));
-        h.addView(new View(a), Ui.weight(1));
+        h.addView(new View(a), gap());
         fMap = round(Ui.I_MAP, "Ver la navegación", v -> toMap());
         h.addView(fMap, Ui.margins(new LinearLayout.LayoutParams(dp(44), dp(44)), dp(6), 0, 0, 0));
         fRotate = round(Ui.I_ROTATE, "Girar: vertical u horizontal", v -> {
@@ -1078,11 +1098,11 @@ final class ObdUi {
                     row = Ui.row(a);
                     fullGrid.addView(row, Ui.margins(Ui.matchWrap(), 0, dp(10), 0, 0));
                 }
-                TextView t = tile(row, rest.get(i).name);
+                TextView t = tile(row, label(rest.get(i)));
                 t.setTextSize(size);
                 fullTiles.put(rest.get(i), t);
             }
-            if (rest.size() % 2 == 1) row.addView(new View(a), Ui.margins(Ui.weight(1), dp(4), 0, 0, 0));
+            if (rest.size() % 2 == 1) row.addView(new View(a), Ui.margins(gap(), dp(4), 0, 0, 0));
         }
         for (Map.Entry<Obd.Data, TextView> e : fullTiles.entrySet()) e.getValue().setText(valueUnit(e.getKey().format(v[Obd.index(e.getKey())]), e.getKey().unit));
     }
@@ -1118,11 +1138,8 @@ final class ObdUi {
         c.addView(screensHint);
         p.addView(c);
 
-        LinearLayout h = Ui.row(a);
-        h.addView(Ui.section(a, "Datos del OBD2 a la vista"), Ui.weight(1));
         countText = Ui.text(a, "", 13, Ui.MUTED, true);
-        h.addView(countText);
-        p.addView(h);
+        p.addView(headed("Datos del OBD2 a la vista", countText));
         checksCard = Ui.card(a);
         checksCard.setPadding(dp(8), dp(6), dp(8), dp(6));
         Set<String> on = shown();
@@ -1144,7 +1161,7 @@ final class ObdUi {
             checks[i] = cb;
             row.addView(cb, Ui.weight(1));
         }
-        row.addView(new View(a), Ui.weight(1));
+        row.addView(new View(a), gap());
         p.addView(checksCard);
         gridHint = Ui.text(a, "", 12.5f, Ui.DIM, false);
         gridHint.setPadding(dp(4), dp(8), dp(4), 0);
@@ -1210,8 +1227,8 @@ final class ObdUi {
         final ObdLink o = s.obd();
         if (o.busy()) { s.log("OBD rehearsal refused: the adapter is in use"); return; }
         a.showTab(MainActivity.TAB_OBD);
-        s.obdRehearsal();
         final long t0 = SystemClock.elapsedRealtime();
+        a.ui.postDelayed(() -> { snapshot(a.pageOf(MainActivity.TAB_OBD), "obd_tab_idle"); s.obdRehearsal(); }, 800);
         a.ui.postDelayed(new Runnable() {
             int phase;
             long since = SystemClock.elapsedRealtime();
@@ -1279,12 +1296,15 @@ final class ObdUi {
                         closeSub();
                         if (!recorded.delete()) s.log("OBD rehearsal recording not deleted: " + recorded);
                         lines.remove(recorded.getName());
-                        listKey = "";
+                        listKey = null;
                         o.disconnect();
+                        a.showTab(MainActivity.TAB_SETTINGS);
                         next();
                         break;
                     case 7: // disconnected
-                        if (!o.busy()) {
+                        if (!o.busy() && in() > 1200) {
+                            snapshot(a.pageOf(MainActivity.TAB_SETTINGS), "obd_settings");
+                            a.showTab(MainActivity.TAB_OBD);
                             s.log("DRYRUN END sent=" + o.commandsSent() + " blocked=" + o.commandsBlocked() + (problem == null ? "" : " PROBLEM " + problem)
                                     + " (OBD rehearsal, " + (SystemClock.elapsedRealtime() - t0) / 1000 + " s)");
                             return;
@@ -1300,7 +1320,7 @@ final class ObdUi {
                 }
                 a.ui.postDelayed(this, 300);
             }
-        }, 500);
+        }, 1500);
     }
 
     private void snapshot(View v, String name) {

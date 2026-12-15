@@ -298,7 +298,8 @@ public final class MainActivity extends android.app.Activity {
      * adb rehearsals (nothing is written to the display): --ez drylive true [--ez drylink true] [--ei drydelay 400]
      * [--es drybegin "status,ms,n": the display answers the n-th NAV BEGIN so, e.g. "10,3000,1" = «Ahora no»], --ez drygpx true, --ez dryphone true,
      * --es routeprobe "lat,lon,lat,lon", --es gpxfile path [--ez gpxreverse true], --ez cleardest true, --es tab navegar|rutas|grabar|obd|ajustes|radares,
-     * --ez dryobd true [--ei dryobdsecs 60]: the OBD2 with a pretend adapter (nothing goes to Bluetooth; screens to files/navprev/obd_*.png).
+     * --ez dryobd true [--ei dryobdsecs 60]: the OBD2 with a pretend adapter (nothing goes to Bluetooth; screens to files/navprev/obd_*.png),
+     * --ez connect true: connect to the bike chosen, as its button does.
      */
     private void handleRehearsal(Intent it) {
         if (it == null || service == null) return;
@@ -348,6 +349,10 @@ public final class MainActivity extends android.app.Activity {
             String spec = it.getStringExtra("routeprobe");
             it.removeExtra("routeprobe");
             service.routeProbe(spec);
+        }
+        if (it.getBooleanExtra("connect", false)) { // adb: the same as the bike button (the check before a delivery: «SPP connecting»)
+            it.removeExtra("connect");
+            if (!service.snapshot().connected && service.hasUsableDevice()) service.connectSaved();
         }
         if (it.getBooleanExtra("dryobd", false)) {
             it.removeExtra("dryobd");
