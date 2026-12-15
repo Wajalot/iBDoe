@@ -194,17 +194,19 @@ final class ObdCharts {
             c.drawText(label, tx, yy + 14 * dp, p);
         }
 
+        /** The time under the chart: minutes, or seconds when it is shorter than 2 min (a lone "0" looked like a value). */
         void axis() {
-            double min = seconds / 60;
-            int step = min <= 10 ? 2 : min <= 30 ? 5 : min <= 60 ? 10 : min <= 120 ? 20 : 30;
+            boolean secs = seconds < 120;
+            double span = secs ? seconds : seconds / 60.0;
+            int step = secs ? (seconds <= 60 ? 15 : 30) : span <= 10 ? 2 : span <= 30 ? 5 : span <= 60 ? 10 : span <= 120 ? 20 : 30;
             p.setStyle(Paint.Style.FILL);
             p.setColor(Ui.MUTED);
             p.setTextSize(10.5f * dp);
             float base = plotBottom + 15 * dp;
-            int last = (int) (Math.floor(min / step) * step);
+            int last = (int) (Math.floor(span / step) * step);
             for (int m = 0; m <= last; m += step) {
-                String s = m == last && m > 0 ? m + " min" : String.valueOf(m);
-                float xx = x(m * 60.0);
+                String s = m == last && m > 0 ? m + (secs ? " s" : " min") : String.valueOf(m);
+                float xx = x(secs ? m : m * 60.0);
                 float tw = p.measureText(s);
                 c.drawText(s, Math.max(left, Math.min(right - tw, xx - tw / 2)), base, p);
             }
