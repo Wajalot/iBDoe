@@ -296,6 +296,8 @@ public final class NoodoeService extends Service {
         cancelFuture(oqcStopFuture);
         clearNavigationSessionState();
         closeSocket();
+        ObdLink o = obd;
+        if (o != null) o.disconnect(); // a recording is kept first
         if (tts != null) tts.shutdown();
         unregisterReceiver(bluetoothReceiver);
         commandExecutor.shutdownNow();
@@ -3057,6 +3059,78 @@ public final class NoodoeService extends Service {
 
     /** The file of the GPX route loaded now in the saved routes (null if none, or it could not be kept). */
     public String gpxStoreFile() { return gpxPlan == null ? null : gpxStoreFile; }
+
+    // ---- OBD2 (15-dic): read only, connected only by hand from the OBD2 tab; nothing of it goes to the display ----
+    private volatile ObdLink obd;
+
+    public synchronized ObdLink obd() {
+        if (obd == null) obd = new ObdLink(new ObdLink.Host() {
+            @Override public void log(String line) { NoodoeService.this.log(line); }
+
+            @Override public android.location.Location freshFix() {
+                android.location.Location f = gpsFix;
+                return f != null && SystemClock.elapsedRealtime() - gpsFixAt < 3000 && f.getAccuracy() <= 35 ? f : null;
+            }
+
+            @Override public boolean useGps() { return startGps(); }
+
+            @Override public void releaseGps() { stopGps(); }
+
+            @Override public java.io.File folder() { return obdFolder(); }
+
+            @Override public void ended() { releaseObdGps(); }
+        });
+        return obd;
+    }
+
+    public java.io.File obdFolder() {
+        java.io.File root = getExternalFilesDir(null);
+        return new java.io.File(root != null ? root : getFilesDir(), "obd");
+    }
+
+    /** The recordings of the bike's data, newest first. */
+    public List<java.io.File> obdRecordings() {
+        java.io.File[] f = obdFolder().listFiles((d, n) -> n.endsWith(".csv") && n.length() == 19);
+        List<java.io.File> out = new java.util.ArrayList<>();
+        if (f != null) java.util.Collections.addAll(out, f);
+        out.sort((a, b) -> b.getName().compareTo(a.getName()));
+        return out;
+    }
+
+    public String obdAddress() { return preferences.getString("obd_address", ""); }
+
+    public String obdName() { return preferences.getString("obd_name", ""); }
+
+    public void setObdAdapter(String address, String name) {
+        preferences.edit().putString("obd_address", address).putString("obd_name", name == null ? "" : name).apply();
+        log("OBD adapter chosen: " + name);
+    }
+
+    /** Conectar (OBD2 tab). Null when it starts, else why not. */
+    public String obdConnect() {
+        String a = obdAddress();
+        if (a.isEmpty()) return "Elige primero el adaptador OBD2.";
+        if (adapter == null || !adapter.isEnabled()) return "Enciende el Bluetooth del móvil.";
+        if (!hasBluetoothConnectPermission()) return "Falta el permiso de Bluetooth.";
+        log("OBD connect " + obdName() + " (" + BuildConfig.VERSION_NAME + ", read only)");
+        synchronized (this) { if (!obdGps) obdGps = startGps(); } // the GPS speed next to the bike's (and for "Grabar datos")
+        obd().connect(a, obdName(), false);
+        return null;
+    }
+
+    private boolean obdGps;
+
+    private synchronized void releaseObdGps() {
+        if (!obdGps) return;
+        obdGps = false;
+        stopGps();
+    }
+
+    /** adb --ez dryobd true: the same with the pretend adapter (nothing goes to Bluetooth). */
+    public void obdRehearsal() {
+        log("OBD rehearsal start");
+        obd().connect("", "Adaptador de ensayo", true);
+    }
 
     // ---- "Rutas guardadas" and "Grabar recorrido" ----
     private RouteStore routes;

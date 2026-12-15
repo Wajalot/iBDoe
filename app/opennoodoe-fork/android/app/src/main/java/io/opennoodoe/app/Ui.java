@@ -28,6 +28,8 @@ final class Ui {
     static final int NIGHT = 0xFF0B1220, SURFACE = 0xFF141D2E, LINE = 0xFF26324A, TEXT = 0xFFF2F6FC, MUTED = 0xFF9AA8BE, DIM = 0xFF6B7A93;
     static final int CYAN = 0xFF00A9FF, CYAN_DARK = 0xFF0E2A40, MAGENTA = 0xFFFF04E1, MAGENTA_SOFT = 0xFFFF7DEB, MAGENTA_DARK = 0xFF2A0D27;
     static final int GREEN = 0xFF36D399, GREEN_DARK = 0xFF0F2A22, AMBER = 0xFFFFB547, RED = 0xFFFF5C6C, NAV_BG = 0xFF0F1828;
+    /** Filled red of the fault codes button (white text on it: 4.6:1). */
+    static final int RED_FILL = 0xFFE5484D, RED_SOFT = 0xFFFF8A8E;
 
     static final Typeface CONDENSED = Typeface.create("sans-serif-condensed", Typeface.BOLD);
 
@@ -74,7 +76,9 @@ final class Ui {
             I_CLOSE = "M6 6L18 18M18 6L6 18",
             I_ROTATE = "R3 9 14 9 2|M10 4.5C14 3 18.5 4.5 20.5 8.5M20.8 4.8V8.8H16.8",
             I_SWAP = "M7 4L3 8L7 12M3 8H17M17 12L21 16L17 20M21 16H7",
-            I_NOENTRY = "O12 12 9|M7 12H17";
+            I_NOENTRY = "O12 12 9|M7 12H17",
+            I_SHIELD = "M12 3L19.5 6V11.5C19.5 16 16.3 19.7 12 21C7.7 19.7 4.5 16 4.5 11.5V6Z|M8.8 12L11.2 14.4L15.5 9.8",
+            I_RELOAD = "M19.5 12C19.5 16.1 16.1 19.5 12 19.5C7.9 19.5 4.5 16.1 4.5 12C4.5 7.9 7.9 4.5 12 4.5C14.4 4.5 16.5 5.6 17.9 7.4|M18.4 3.4V7.6H14.2";
 
     static final class Icon extends Drawable {
         private final String spec;
@@ -260,9 +264,9 @@ final class Ui {
 
     // ---------------------------------------------------------------- buttons
 
-    static final int PRIMARY = 0, SECONDARY = 1, DANGER = 2, RECORD = 3;
+    static final int PRIMARY = 0, SECONDARY = 1, DANGER = 2, RECORD = 3, ALERT = 4, LIGHT = 5;
 
-    /** A button: PRIMARY cyan (the main action), SECONDARY dark with a line, DANGER magenta, RECORD magenta filled. */
+    /** A button: PRIMARY cyan (the main action), SECONDARY dark with a line, DANGER magenta, RECORD magenta filled, ALERT red, LIGHT white. */
     static Button button(Context c, String label, String icon, int kind, View.OnClickListener click) {
         Button b = new Button(c);
         b.setText(label);
@@ -278,6 +282,8 @@ final class Ui {
             case PRIMARY: fg = NIGHT; bg = CYAN; line = 0; break;
             case DANGER: fg = MAGENTA_SOFT; bg = MAGENTA_DARK; line = MAGENTA; break;
             case RECORD: fg = Color.WHITE; bg = MAGENTA; line = 0; break;
+            case ALERT: fg = Color.WHITE; bg = RED_FILL; line = 0; break;
+            case LIGHT: fg = NIGHT; bg = TEXT; line = 0; break;
             default: fg = TEXT; bg = SURFACE; line = LINE; break;
         }
         b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{DIM, fg}));

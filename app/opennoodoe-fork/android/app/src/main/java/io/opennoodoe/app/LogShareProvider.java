@@ -111,12 +111,17 @@ public final class LogShareProvider extends ContentProvider {
     }
 
     /** A copy of a saved route (GPX) to share it ("Exportar GPX"). */
-    public static File exportGpx(Context context, File gpx) throws IOException {
+    public static File exportGpx(Context context, File gpx) throws IOException { return exportCopy(context, gpx, gpx.getName()); }
+
+    /** A copy of a recording of the bike's data (CSV) to share it ("Exportar CSV"). */
+    public static File exportCsv(Context context, File csv) throws IOException { return exportCopy(context, csv, "iBDoe-OBD2-" + csv.getName()); }
+
+    private static File exportCopy(Context context, File source, String name) throws IOException {
         File dir = exportDirectory(context);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         pruneOld(dir);
-        File copy = new File(dir, gpx.getName());
-        try (FileInputStream in = new FileInputStream(gpx); FileOutputStream out = new FileOutputStream(copy)) {
+        File copy = new File(dir, name);
+        try (FileInputStream in = new FileInputStream(source); FileOutputStream out = new FileOutputStream(copy)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
@@ -135,7 +140,7 @@ public final class LogShareProvider extends ContentProvider {
     }
 
     private static void pruneOld(File dir) {
-        File[] old = dir.listFiles((d, name) -> name.endsWith(".zip") || name.endsWith(".mp4") || name.endsWith(".gpx"));
+        File[] old = dir.listFiles((d, name) -> name.endsWith(".zip") || name.endsWith(".mp4") || name.endsWith(".gpx") || name.endsWith(".csv"));
         if (old == null || old.length < KEEP_EXPORTS) return;
         Arrays.sort(old, Comparator.comparingLong(File::lastModified));
         for (int i = 0; i <= old.length - KEEP_EXPORTS; i++) {
@@ -179,7 +184,8 @@ public final class LogShareProvider extends ContentProvider {
             File dir = exportDirectory(context).getCanonicalFile();
             File file = new File(dir, uri.getPathSegments().get(1)).getCanonicalFile();
             if (!dir.equals(file.getParentFile())
-                    || !(file.getName().endsWith(".zip") || file.getName().endsWith(".mp4") || file.getName().endsWith(".gpx")) || !file.isFile()) {
+                    || !(file.getName().endsWith(".zip") || file.getName().endsWith(".mp4") || file.getName().endsWith(".gpx")
+                    || file.getName().endsWith(".csv")) || !file.isFile()) {
                 throw new FileNotFoundException("not an export");
             }
             return file;
@@ -218,6 +224,7 @@ public final class LogShareProvider extends ContentProvider {
     @Override public String getType(Uri uri) {
         String last = uri.getLastPathSegment();
         if (last != null && last.endsWith(".gpx")) return "application/gpx+xml";
+        if (last != null && last.endsWith(".csv")) return "text/csv";
         return last != null && last.endsWith(".mp4") ? "video/mp4" : "application/zip";
     }
     @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException(); }
