@@ -53,20 +53,21 @@ import java.util.concurrent.Executors;
 
 /**
  * iBDoe: five tabs. Navegar (destination → route → send it to the bike → end), Rutas (favourites and saved routes), Grabar (record a
- * ride to repeat it), OBD2 (to come) and Ajustes. Colours of the logo on a night background (see Ui).
+ * ride to repeat it), OBD2 (the data of the bike, read only: ObdUi) and Ajustes. Colours of the logo on a night background (see Ui).
  */
 public final class MainActivity extends android.app.Activity {
     private static final int REQUEST_PERMISSIONS = 1;
-    private static final int TAB_NAV = 0, TAB_ROUTES = 1, TAB_REC = 2, TAB_OBD = 3, TAB_SETTINGS = 4;
+    static final int TAB_NAV = 0, TAB_ROUTES = 1, TAB_REC = 2, TAB_OBD = 3, TAB_SETTINGS = 4;
     private static final String[] TAB_NAMES = {"Navegar", "Rutas", "Grabar", "OBD2", "Ajustes"};
     private static final String[] TAB_ICONS = {Ui.I_NAV, Ui.I_ROUTES, Ui.I_REC, Ui.I_GAUGE, Ui.I_SETTINGS};
     private static final Locale ES = new Locale("es", "ES");
 
-    private NoodoeService service;
+    NoodoeService service;
     private boolean bound;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private SharedPreferences prefs;
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final ExecutorService worker = Executors.newSingleThreadExecutor();
+    SharedPreferences prefs;
+    private ObdUi obdUi; // the OBD2 screens (15-dic)
 
     // the frame: pages in the middle, tabs at the bottom
     private FrameLayout content;
@@ -125,7 +126,7 @@ public final class MainActivity extends android.app.Activity {
     private FrameLayout fullBox, fullCards;
     private boolean full, fullForNav, autoFullDone;
     private PhoneMap.Frame fullFrame;
-    private ImageView fullButton, fsTurnIcon, fsCenter, fsRotate, fsClose;
+    private ImageView fullButton, fsTurnIcon, fsCenter, fsRotate, fsClose, fsObd;
     private LinearLayout fsTop, fsTurnCard, fsLeft, fsInfo, fsButtons;
     private TextView fsTurnDist, fsTurnText, fsStreet, fsRadar, fsIncident, fsNamed, fsSpeed, fsSpeedUnit, fsRemain, fsTime, fsEta, fsMode;
     private ImageView fsGps;
@@ -168,14 +169,17 @@ public final class MainActivity extends android.app.Activity {
         bottomNav = buildBottomNav();
         root.addView(bottomNav);
 
+        obdUi = new ObdUi(this);
         pages[TAB_NAV] = scroll(buildNavigate());
         pages[TAB_ROUTES] = scroll(buildRoutes());
         pages[TAB_REC] = scroll(buildRecord());
-        pages[TAB_OBD] = scroll(buildObd());
+        pages[TAB_OBD] = scroll(obdUi.buildTab());
         pages[TAB_SETTINGS] = scroll(buildSettings());
         radarPage = scroll(buildRadars());
         for (View p : pages) content.addView(p);
         content.addView(radarPage);
+        obdUi.buildCodes(); // sub-pages of the OBD2 tab (they add themselves to the content)
+        obdUi.buildSummary();
         showTab(TAB_NAV);
 
         // edge to edge (Android 15+ always): the pages start below the status bar and the tabs end above the system bar
@@ -188,6 +192,7 @@ public final class MainActivity extends android.app.Activity {
         top.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         buildFull();
         top.addView(fullBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        top.addView(obdUi.buildFull(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(top);
         if (Build.VERSION.SDK_INT >= 33) { // apps for Android 16+ no longer get onBackPressed
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -208,7 +213,35 @@ public final class MainActivity extends android.app.Activity {
         return s;
     }
 
-    private LinearLayout page() {
+    /** A sub-page (like the radar one): a scrolled page added to the content, hidden. */
+    View subPage(LinearLayout p) {
+        View v = scroll(p);
+        content.addView(v);
+        return v;
+    }
+
+    /** Hides every page (a sub-page is about to show). */
+    void hidePages() {
+        radarShown = false;
+        radarPage.setVisibility(View.GONE);
+        for (View p : pages) p.setVisibility(View.GONE);
+    }
+
+    /** This tab is the one in front (not one of its sub-pages). */
+    boolean tabIs(int which) { return tab == which && !radarShown && !obdUi.subShown(); }
+
+    View pageOf(int which) { return pages[which]; }
+
+    boolean isFull() { return full; }
+
+    /** The navigation can be shown from the OBD2 page: there is a route, and while navigating, the phone is to show it. */
+    boolean mapForObd() {
+        NoodoeService s = service;
+        if (s == null || s.navSnapshot().route == null) return false;
+        return !s.isNavigating() || s.isPhoneOnlyNav() || prefs.getBoolean("phone_map", false);
+    }
+
+    LinearLayout page() {
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
         p.setPadding(dp(16), dp(12), dp(16), dp(24));
@@ -240,7 +273,9 @@ public final class MainActivity extends android.app.Activity {
 
     /** Back: closes the radar page, the search over a prepared route, or another tab; else the app goes to the background. */
     private boolean handleBack() {
+        if (obdUi.fullShown()) { obdUi.closeFull(); return true; }
         if (full) { exitFull(); return true; }
+        if (obdUi.subShown()) { obdUi.closeSub(); return true; }
         if (radarShown) { closeRadars(); return true; }
         if (tab == TAB_NAV && browsing) { browsing = false; refresh(); return true; }
         if (tab != TAB_NAV) { showTab(TAB_NAV); return true; }
@@ -262,7 +297,8 @@ public final class MainActivity extends android.app.Activity {
     /**
      * adb rehearsals (nothing is written to the display): --ez drylive true [--ez drylink true] [--ei drydelay 400]
      * [--es drybegin "status,ms,n": the display answers the n-th NAV BEGIN so, e.g. "10,3000,1" = «Ahora no»], --ez drygpx true, --ez dryphone true,
-     * --es routeprobe "lat,lon,lat,lon", --es gpxfile path [--ez gpxreverse true], --ez cleardest true, --es tab navegar|rutas|grabar|obd|ajustes|radares.
+     * --es routeprobe "lat,lon,lat,lon", --es gpxfile path [--ez gpxreverse true], --ez cleardest true, --es tab navegar|rutas|grabar|obd|ajustes|radares,
+     * --ez dryobd true [--ei dryobdsecs 60]: the OBD2 with a pretend adapter (nothing goes to Bluetooth; screens to files/navprev/obd_*.png).
      */
     private void handleRehearsal(Intent it) {
         if (it == null || service == null) return;
@@ -313,10 +349,15 @@ public final class MainActivity extends android.app.Activity {
             it.removeExtra("routeprobe");
             service.routeProbe(spec);
         }
+        if (it.getBooleanExtra("dryobd", false)) {
+            it.removeExtra("dryobd");
+            obdUi.rehearse(it.getIntExtra("dryobdsecs", 60));
+        }
         if (it.getStringExtra("tab") != null) {
             String t = it.getStringExtra("tab");
             it.removeExtra("tab");
             if ("radares".equals(t)) showRadars();
+            else if ("obd".equalsIgnoreCase(t)) showTab(TAB_OBD);
             else for (int i = 0; i < TAB_NAMES.length; i++) if (TAB_NAMES[i].equalsIgnoreCase(t)) showTab(i);
         }
     }
@@ -324,7 +365,8 @@ public final class MainActivity extends android.app.Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             refresh();
-            if (resumed) ui.postDelayed(this, 1000);
+            boolean obdInFront = (tabIs(TAB_OBD) || obdUi.fullShown()) && service != null && service.obd().busy();
+            if (resumed) ui.postDelayed(this, obdInFront ? 500 : 1000);
         }
     };
 
@@ -352,8 +394,9 @@ public final class MainActivity extends android.app.Activity {
         return nav;
     }
 
-    private void showTab(int which) {
+    void showTab(int which) {
         tab = which;
+        if (obdUi != null) obdUi.hideSubs();
         radarShown = false;
         radarPage.setVisibility(View.GONE);
         for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == which ? View.VISIBLE : View.GONE);
@@ -365,8 +408,9 @@ public final class MainActivity extends android.app.Activity {
 
     private void paintTabs() {
         boolean rec = service != null && service.isRecording();
+        boolean obdRec = service != null && service.obd().isRecording();
         for (int i = 0; i < 5; i++) {
-            int color = i == tab ? Ui.CYAN : i == TAB_REC && rec ? Ui.MAGENTA : Ui.MUTED;
+            int color = i == tab ? Ui.CYAN : (i == TAB_REC && rec) || (i == TAB_OBD && obdRec) ? Ui.MAGENTA : Ui.MUTED;
             navIcons[i].setImageDrawable(new Ui.Icon(TAB_ICONS[i], color));
             navLabels[i].setTextColor(color);
         }
@@ -740,7 +784,8 @@ public final class MainActivity extends android.app.Activity {
             applyOrientation();
         });
         fsClose = fsRound(Ui.I_CLOSE, "Salir de la pantalla completa", v -> exitFull());
-        for (ImageView b : new ImageView[]{fsCenter, fsRotate, fsClose}) {
+        fsObd = fsRound(Ui.I_GAUGE, "Ver el OBD2", v -> obdUi.showFull());
+        for (ImageView b : new ImageView[]{fsObd, fsCenter, fsRotate, fsClose}) {
             fsButtons.addView(b, Ui.margins(new LinearLayout.LayoutParams(dp(42), dp(42)), 0, dp(6), 0, 0));
         }
         fsEnd = Ui.button(this, "Terminar", Ui.I_STOP, Ui.DANGER, v -> confirmEnd());
@@ -803,7 +848,7 @@ public final class MainActivity extends android.app.Activity {
         return b;
     }
 
-    private void enterFull() {
+    void enterFull() {
         if (full) return;
         full = true;
         fullForNav = service != null && service.isNavigating();
@@ -831,20 +876,21 @@ public final class MainActivity extends android.app.Activity {
         mapFrame.setClipToOutline(true);
         fullButton.setVisibility(View.VISIBLE);
         fullBox.setVisibility(View.GONE);
-        showSystemBars(true);
-        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        showSystemBars(!obdUi.fullShown());
+        applyOrientation();
         refresh(); // the map goes back to its place in the page
     }
 
     /** Full screen: vertical or horizontal as chosen with its button (it remembers); the rest of the app, always vertical. */
-    private void applyOrientation() {
-        boolean land = full && prefs.getBoolean("full_landscape", false);
+    void applyOrientation() {
+        boolean land = (full || obdUi.fullShown()) && prefs.getBoolean("full_landscape", false);
         setRequestedOrientation(land ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         if (full) fullBox.post(this::layoutFull);
+        if (obdUi.fullShown()) fullBox.post(obdUi::layoutFull);
     }
 
     @SuppressWarnings("deprecation")
-    private void showSystemBars(boolean show) {
+    void showSystemBars(boolean show) {
         if (Build.VERSION.SDK_INT >= 30) {
             android.view.WindowInsetsController c = getWindow().getInsetsController();
             if (c == null) return;
@@ -862,6 +908,7 @@ public final class MainActivity extends android.app.Activity {
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
         if (full) fullBox.post(this::layoutFull);
+        if (obdUi.fullShown()) fullBox.post(obdUi::layoutFull);
     }
 
     /** Places the cards for the shape of the screen now, and works out the picture of the map that goes under them. */
@@ -893,6 +940,7 @@ public final class MainActivity extends android.app.Activity {
 
     private void refreshFull(NoodoeService s, NoodoeService.NavSnap n, boolean navigating, boolean moved) {
         fsCenter.setVisibility(moved || zoom != 1.0 ? View.VISIBLE : View.INVISIBLE);
+        fsObd.setVisibility(prefs.getBoolean("phone_obd", false) && s.obd().busy() ? View.VISIBLE : View.GONE);
         boolean riding = navigating && running(n);
         // the antenna alone says how the GPS is: green working (or on, waiting to be used), amber looking for a position, grey off
         fsGpsIcon(!s.locationEnabledOnPhone() ? NavMap.GPS_OFF : s.gpsGood() || !s.gpsSearching() ? NavMap.GPS_OK : NavMap.GPS_SEARCHING);
@@ -1287,8 +1335,10 @@ public final class MainActivity extends android.app.Activity {
         recIdle.setOrientation(LinearLayout.VERTICAL);
         recIdle.addView(Ui.section(this, "Qué guardar"));
         recIdle.addView(option("Recorrido GPS", "El camino, para verlo, exportarlo y navegarlo después", true, null));
-        recIdle.addView(option("Datos de la moto", "Velocidad, vueltas, temperaturas… (lo que dé tu moto)", false, "con OBD2"));
-        recIdle.addView(option("Las dos cosas", "Recorrido y datos de la moto, a la vez", false, "con OBD2"));
+        LinearLayout obdNote = Ui.card(this);
+        obdNote.addView(Ui.listRow(this, Ui.I_GAUGE, Ui.MAGENTA, "Datos de la moto", "Se graban en OBD2 → «Grabar datos», cada segundo y con la posición y la velocidad del GPS",
+                null, 0, v -> showTab(TAB_OBD)));
+        recIdle.addView(obdNote);
         Button start = new Button(this);
         start.setText("EMPEZAR");
         start.setTypeface(Ui.CONDENSED);
@@ -1363,7 +1413,6 @@ public final class MainActivity extends android.app.Activity {
         tx.addView(Ui.text(this, sub, 12, Ui.MUTED, false));
         r.addView(tx, Ui.weight(1));
         if (tag != null) r.addView(Ui.chip(this, tag, null, Ui.MAGENTA_SOFT, Ui.MAGENTA_DARK));
-        if (!on) r.setOnClickListener(v -> Toast.makeText(this, "Los datos de la moto llegarán con el OBD2 (primero hay que ver qué da la AK550).", Toast.LENGTH_LONG).show());
         LinearLayout.LayoutParams lp = Ui.matchWrap();
         lp.bottomMargin = dp(8);
         r.setLayoutParams(lp);
@@ -1426,72 +1475,6 @@ public final class MainActivity extends android.app.Activity {
 
     // ================================================================ OBD2
 
-    private View buildObd() {
-        LinearLayout p = page();
-        LinearLayout h = Ui.row(this);
-        h.setPadding(0, dp(8), 0, dp(10));
-        h.addView(Ui.big(this, "OBD2", 30, Ui.TEXT), Ui.weight(1));
-        h.addView(Ui.chip(this, "Sin adaptador", Ui.I_PLUG, Ui.MUTED, Ui.SURFACE));
-        p.addView(h);
-        TextView banner = Ui.text(this, "Todavía sin datos. Primero veremos con Car Scanner qué da de verdad la AK550; luego se conecta aquí el adaptador.", 13, Ui.MAGENTA_SOFT, false);
-        banner.setBackground(Ui.round(Ui.MAGENTA_DARK, Ui.MAGENTA, dp(1), dp(12)));
-        banner.setPadding(dp(12), dp(10), dp(12), dp(10));
-        p.addView(banner);
-        ImageView gauge = new ImageView(this);
-        gauge.setImageBitmap(gaugeBitmap(dp(220)));
-        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(dp(220), dp(190));
-        gl.gravity = Gravity.CENTER_HORIZONTAL;
-        gl.topMargin = dp(12);
-        p.addView(gauge, gl);
-        LinearLayout g1 = Ui.row(this), g2 = Ui.row(this);
-        tileFixed(g1, "Temperatura motor", "— °C");
-        tileFixed(g1, "Batería", "— V");
-        tileFixed(g2, "Acelerador", "— %");
-        tileFixed(g2, "Carga del motor", "— %");
-        p.addView(g1, Ui.margins(Ui.matchWrap(), 0, dp(4), 0, 0));
-        p.addView(g2, Ui.margins(Ui.matchWrap(), 0, dp(8), 0, 0));
-        LinearLayout c = Ui.card(this);
-        c.addView(Ui.listRow(this, Ui.I_WARN, Ui.AMBER, "Códigos de avería", "Solo leer. Borrarlos, nunca desde aquí", null, 0,
-                v -> Toast.makeText(this, "Llegará con el adaptador OBD2.", Toast.LENGTH_SHORT).show()));
-        c.addView(Ui.divider(this));
-        c.addView(Ui.listRow(this, Ui.I_REC, Ui.MAGENTA, "Grabar con datos de la moto", "Recorrido + velocidad, vueltas, temperaturas", null, 0,
-                v -> Toast.makeText(this, "Llegará con el adaptador OBD2. El recorrido GPS ya se puede grabar en «Grabar».", Toast.LENGTH_LONG).show()));
-        p.addView(c, Ui.margins(Ui.matchWrap(), 0, dp(14), 0, 0));
-        return p;
-    }
-
-    private void tileFixed(LinearLayout parent, String label, String value) {
-        TextView v = tile(parent, label);
-        v.setText(value);
-        v.setTextColor(Ui.MUTED);
-    }
-
-    /** The rev counter of the OBD2 page, empty until there is data: a 240° arc with "—" and "rpm". */
-    private Bitmap gaugeBitmap(int size) {
-        Bitmap b = Bitmap.createBitmap(size, (int) (size * 0.86f), Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(size * 0.07f);
-        float r = size * 0.4f, cx = size / 2f, cy = size * 0.5f;
-        RectF o = new RectF(cx - r, cy - r, cx + r, cy + r);
-        p.setColor(Ui.LINE);
-        c.drawArc(o, 150, 240, false, p);
-        p.setColor(0xFF5A1F52);
-        c.drawArc(o, 150 + 240 * 0.8f, 240 * 0.2f, false, p);
-        p.setStyle(Paint.Style.FILL);
-        p.setTextAlign(Paint.Align.CENTER);
-        p.setTypeface(Ui.CONDENSED);
-        p.setColor(Ui.MUTED);
-        p.setTextSize(size * 0.2f);
-        c.drawText("—", cx, cy + size * 0.05f, p);
-        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        p.setTextSize(size * 0.065f);
-        c.drawText("RPM", cx, cy + size * 0.17f, p);
-        return b;
-    }
-
     // ================================================================ Ajustes
 
     private View buildSettings() {
@@ -1514,7 +1497,7 @@ public final class MainActivity extends android.app.Activity {
         c1.addView(Ui.divider(this));
         c1.addView(Ui.listRow(this, null, 0, "Desconectar la moto", null, null, 0, v -> run(NoodoeService::disconnect)));
         c1.addView(Ui.divider(this));
-        c1.addView(Ui.listRow(this, Ui.I_PLUG, Ui.MAGENTA, "Adaptador OBD2", "Próximamente", "Sin elegir", Ui.MUTED, null));
+        c1.addView(obdUi.buildAdapterRow());
         p.addView(c1);
 
         p.addView(Ui.section(this, "Navegación"));
@@ -1522,14 +1505,13 @@ public final class MainActivity extends android.app.Activity {
         voiceSwitch = Ui.switchRow(this, "Avisos por voz", true, (b, on) -> { if (service != null && service.isVoiceOn() != on) service.setVoiceOn(on); });
         c2.addView(voiceSwitch);
         c2.addView(Ui.divider(this));
-        mapSwitch2 = Ui.switchRow(this, "Ver el mapa en el móvil mientras navego", prefs.getBoolean("phone_map", false), (b, on) -> setPhoneMap(on));
-        c2.addView(mapSwitch2);
-        c2.addView(Ui.divider(this));
+        mapSwitch2 = Ui.switchRow(this, "Ver la navegación", prefs.getBoolean("phone_map", false), (b, on) -> setPhoneMap(on)); // in «Pantalla del móvil en marcha»
         highwaySwitch2 = Ui.switchRow(this, "Evitar autopistas y autovías", false, (b, on) -> setAvoid(on));
         c2.addView(highwaySwitch2);
         c2.addView(Ui.divider(this));
         c2.addView(Ui.listRow(this, Ui.I_CAMERA, Ui.MAGENTA, "Radares y tráfico", "Avisos de radares e incidencias", null, 0, v -> showRadars()));
         p.addView(c2);
+        obdUi.buildSettings(p, mapSwitch2);
 
         p.addView(Ui.section(this, "Móvil"));
         LinearLayout c3 = Ui.card(this);
@@ -1695,7 +1677,7 @@ public final class MainActivity extends android.app.Activity {
 
     // ================================================================ what the screen shows
 
-    private void refresh() {
+    void refresh() {
         final NoodoeService s = service;
         if (s == null) return;
         final NoodoeService.NavSnap n = s.navSnapshot();
@@ -1746,7 +1728,7 @@ public final class MainActivity extends android.app.Activity {
         else if (showNav) placeMap(navBox, phoneNav ? incidentLine : (View) mapSwitch.getParent());
         ((View) mapSwitch.getParent()).setVisibility(phoneNav ? View.GONE : View.VISIBLE);
         mapFrame.setVisibility(showMap ? View.VISIBLE : View.GONE);
-        if (full || (navigating && (mapSwitch.isChecked() || phoneNav))) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (full || obdUi.fullShown() || (navigating && (mapSwitch.isChecked() || phoneNav))) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean moved = panE != 0 || panN != 0 || rotation != 0;
         if (moved && navigating && SystemClock.elapsedRealtime() - lastMapTouch > 15_000) { // riding: back to where you are, heading up
@@ -1847,6 +1829,7 @@ public final class MainActivity extends android.app.Activity {
             }
         }
 
+        obdUi.refresh(s);
         showQuestion(s.pendingQuestion());
     }
 
@@ -2267,7 +2250,7 @@ public final class MainActivity extends android.app.Activity {
      * Asks to leave iBDoe without battery restrictions: with the phone in a pocket Android (and realme even more) can stop an app in the
      * background in the middle of a route. At start it asks once per launch, only if it is still restricted; from the settings always.
      */
-    private void askBatteryExemption(boolean fromMenu) {
+    void askBatteryExemption(boolean fromMenu) {
         if (batteryFree()) {
             if (fromMenu) {
                 new AlertDialog.Builder(this).setTitle("Batería: ya está bien")
@@ -2654,7 +2637,7 @@ public final class MainActivity extends android.app.Activity {
         }
     }
 
-    private void requestRequiredPermissions() {
+    void requestRequiredPermissions() {
         List<String> missing = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 31) {
             addIfMissing(missing, Manifest.permission.BLUETOOTH_SCAN);
@@ -2669,7 +2652,7 @@ public final class MainActivity extends android.app.Activity {
         if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) missing.add(permission);
     }
 
-    private boolean hasConnectPermission() {
+    boolean hasConnectPermission() {
         return Build.VERSION.SDK_INT < 31
                 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
