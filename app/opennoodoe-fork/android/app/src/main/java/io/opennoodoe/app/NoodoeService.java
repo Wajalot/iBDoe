@@ -253,15 +253,18 @@ public final class NoodoeService extends Service {
                 + " service started; automatic SPP reconnect is enabled ===");
     }
 
-    private boolean inForeground;
+    private volatile boolean inForeground;
+    /** Started (not only bound): it outlives the screen of the app. */
+    private volatile boolean started;
 
     /**
-     * Foreground with the Bluetooth type. Android 14+ refuses it without the Bluetooth permission; the test app only
-     * starts the service once it has it, and is merely bound before (the normal app is unchanged).
+     * Foreground with the Bluetooth type. Android 14+ refuses it without the Bluetooth permission (the app closed at
+     * once on a new install): both apps only start the service once they have it, and are merely bound before. Without
+     * it, the service still goes to the foreground with the GPS (location type), see {@link #startGps()}.
      */
     private void goForeground() {
         if (inForeground) return;
-        if (TEST_APP && !hasBluetoothConnectPermission()) {
+        if (!hasBluetoothConnectPermission()) {
             log("Foreground postponed: no Bluetooth permission yet");
             return;
         }
@@ -276,6 +279,7 @@ public final class NoodoeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        started = true;
         goForeground();
         if (initialConnectionScheduled.compareAndSet(false, true)) {
             scheduler.schedule(() -> scheduleAutomaticConnection("service start"),
@@ -2321,10 +2325,17 @@ public final class NoodoeService extends Service {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return false;
         if (gpsUsers > 0) { gpsUsers++; return true; }
         try {
+            // without the Bluetooth permission the app was only bound: started now, so a navigation on the phone or a
+            // recording goes on with the screen of the app closed (asked from the app in front, which Android allows)
+            if (!started) startService(new Intent(this, NoodoeService.class));
             if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, buildNotification("GPS en uso"),
-                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                int types = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+                if (hasBluetoothConnectPermission()) types |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                startForeground(NOTIFICATION_ID, buildNotification("GPS en uso"), types);
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification("GPS en uso"));
             }
+            inForeground = true;
             LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
             gpsFix = null;
             gpsListener = location -> {
@@ -2356,7 +2367,12 @@ public final class NoodoeService extends Service {
         }
         if (Build.VERSION.SDK_INT >= 29) {
             try {
-                startForeground(NOTIFICATION_ID, buildNotification("Idle"), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                if (hasBluetoothConnectPermission()) {
+                    startForeground(NOTIFICATION_ID, buildNotification("Idle"), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                } else { // only the GPS kept it in the foreground
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    inForeground = false;
+                }
             } catch (RuntimeException e) {
                 log("foreground type not changed back: " + e);
             }
@@ -2969,7 +2985,7 @@ public final class NoodoeService extends Service {
                 int pages = 0, failed = 0, ignored = 0;
                 long nowMs = System.currentTimeMillis();
                 for (GranadaClosures.Row r : rows) {
-                    if (!GranadaClosures.matters(r.kind) || r.until <= nowMs) { ignored++; continue; }
+                    if (!GranadaClosures.matters(r.kind, r.title) || r.until <= nowMs) { ignored++; continue; }
                     List<Closures.Closure> old = known.get(r.id);
                     if (old != null) {
                         // seen before: its points and start stay; the list may have changed its kind, its end or its title

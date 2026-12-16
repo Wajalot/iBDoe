@@ -80,6 +80,11 @@ final class GranadaClosures {
     /** Closures that matter on the road: not the parking reservations (nor the ones without a kind). */
     static boolean matters(String kind) { return !kind.isEmpty() && !kind.equals("reserva") && !kind.equals("ninguno"); }
 
+    /** The same, and not a parking reservation filed under another kind ("Reserva zona de estacionamiento…" as «cívico»). */
+    static boolean matters(String kind, String title) {
+        return matters(kind) && !(title != null && title.trim().toLowerCase(java.util.Locale.ROOT).startsWith("reserva"));
+    }
+
     /** Only a total cut is avoided; the rest (partial, with hours, at a moment, processions) are only said. */
     static boolean avoids(String kind) { return kind.equals("total"); }
 
@@ -134,9 +139,21 @@ final class GranadaClosures {
         if (list == null) return out;
         for (Closures.Closure c : list) {
             if (c.source != Closures.GRANADA || !c.activeAt(now)) continue;
-            out.add(new Incidents.Incident(c.id, what(c.kind), street(c.name), "Granada", new double[]{c.lat}, new double[]{c.lon}, c.avoid, REACH));
+            String street = street(c.name);
+            out.add(new Incidents.Incident(c.id, street.isEmpty() ? whatOf(c.kind, c.name) : what(c.kind), street, "Granada",
+                    new double[]{c.lat}, new double[]{c.lon}, c.avoid, REACH));
         }
         return out;
+    }
+
+    /**
+     * What the voice says when the title names no street (an event: "Cabalgata Papá Noel Zaidín", a race, a procession):
+     * the title itself, so it is not a bare "corte de tráfico a 200 metros". "Cabalgata Papá Noel Zaidín, corte de tráfico".
+     */
+    static String whatOf(String kind, String title) {
+        String w = what(kind), t = title == null ? "" : title.trim().replaceAll("\\s+-\\s+", ", ").replaceAll("[.\\s]+$", "");
+        if (t.isEmpty()) return w;
+        return t.toLowerCase(java.util.Locale.ROOT).contains(w) ? t : t + ", " + w;
     }
 
     /** "gr6579-0" -> "6579". */
