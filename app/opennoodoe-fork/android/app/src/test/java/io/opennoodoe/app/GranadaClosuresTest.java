@@ -84,6 +84,22 @@ public class GranadaClosuresTest {
         assertEquals("Atención: obras a 2 kilómetros, en la A-92.", Incidents.spoken(dgt, 2000));
     }
 
+    /** An event names no street: the voice says its title, not a bare «corte de tráfico a 200 metros». */
+    @Test public void anEventIsSaidByItsTitle() {
+        long now = GranadaClosures.dayStart(16, 12, 2026);
+        java.util.List<Closures.Closure> list = java.util.Arrays.asList(
+                new Closures.Closure("gr1-0", 37.15, -3.6, -1, "Cabalgata Papá Noel Zaidín", 0, now + 86_400_000L, Closures.GRANADA, false, "civico"),
+                new Closures.Closure("gr2-0", 37.15, -3.6, -1, "Carrera Nocturna y de Disfraces Granada - 34 Edición 2026", 0, now + 86_400_000L, Closures.GRANADA, false, "deportivo"),
+                new Closures.Closure("gr3-0", 37.15, -3.6, -1, "Procesión 7 de diciembre", 0, now + 86_400_000L, Closures.GRANADA, false, "procesion"));
+        java.util.List<Incidents.Incident> inc = GranadaClosures.incidents(list, now);
+        assertEquals("Atención: Cabalgata Papá Noel Zaidín, corte de tráfico a 200 metros.", Incidents.spoken(inc.get(0), 200));
+        assertEquals("Atención: Carrera Nocturna y de Disfraces Granada, 34 Edición 2026, corte de tráfico a 300 metros.", Incidents.spoken(inc.get(1), 300));
+        assertEquals("Atención: Procesión 7 de diciembre a 300 metros.", Incidents.spoken(inc.get(2), 300));
+        // a parking reservation filed as «cívico» is not a closure
+        assertFalse(GranadaClosures.matters("civico", "Reserva zona de estacionamiento en calle Chueca"));
+        assertTrue(GranadaClosures.matters("civico", "Cabalgata Papá Noel Zaidín"));
+    }
+
     @Test public void entities() {
         assertEquals("Dílar, Dueñas & «Ñ» 1ª", GranadaClosures.unescape("D&iacute;lar, Due&ntilde;as &amp; &#171;&Ntilde;&#187; 1&ordf;"));
     }

@@ -200,9 +200,28 @@ public final class MainActivity extends android.app.Activity {
         }
 
         requestRequiredPermissions();
+        startServiceIfAllowed();
+    }
+
+    private boolean serviceStarted;
+
+    /**
+     * Bound at once; started (in the foreground) only with the Bluetooth permission: Android 14+ closes the app if a
+     * Bluetooth-type foreground service starts without it, which is what happened on a new install. Without it the app
+     * still works on the phone (the service goes to the foreground on its own when it needs the GPS).
+     */
+    private void startServiceIfAllowed() {
         Intent intent = new Intent(this, NoodoeService.class);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
-        bound = bindService(intent, connection, BIND_AUTO_CREATE);
+        if (!serviceStarted && hasConnectPermission()) {
+            serviceStarted = true;
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
+        }
+        if (!bound) bound = bindService(intent, connection, BIND_AUTO_CREATE);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        startServiceIfAllowed();
     }
 
     private ScrollView scroll(View page) {
@@ -251,6 +270,7 @@ public final class MainActivity extends android.app.Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        startServiceIfAllowed(); // the Bluetooth permission may have been given in the settings meanwhile
         ui.post(tick);
     }
 
