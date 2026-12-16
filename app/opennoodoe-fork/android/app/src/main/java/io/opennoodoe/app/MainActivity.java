@@ -116,7 +116,7 @@ public final class MainActivity extends android.app.Activity {
     // "Navegar solo con el móvil", cameras and traffic (3-dic)
     private Button phoneButton;
     private LinearLayout radarCard;
-    private TextView radarCardText, incidentLine, radarDataText, trafficInfoText, alertValue;
+    private TextView radarCardText, incidentLine, radarDataText, radarListText, trafficInfoText, alertValue;
     private Switch radarSwitch, sectionSwitch, trafficSwitch;
     private Switch cityClosuresSwitch;
     private TextView cityInfoText;
@@ -373,6 +373,10 @@ public final class MainActivity extends android.app.Activity {
         if (it.getBooleanExtra("connect", false)) { // adb: the same as the bike button (the check before a delivery: «SPP connecting»)
             it.removeExtra("connect");
             if (!service.snapshot().connected && service.hasUsableDevice()) service.connectSaved();
+        }
+        if (it.getBooleanExtra("radarcheck", false)) { // adb: the same as "Comprobar ahora" in Radares y tráfico (a real download)
+            it.removeExtra("radarcheck");
+            service.refreshRadarList(true);
         }
         if (it.getBooleanExtra("dryobd", false)) {
             it.removeExtra("dryobd");
@@ -1613,7 +1617,7 @@ public final class MainActivity extends android.app.Activity {
         p.addView(back);
         p.addView(Ui.big(this, "Radares y tráfico", 30, Ui.TEXT));
         TextView intro = Ui.text(this, "Avisos por voz y en el mapa del móvil mientras navegas. Con la moto, además, su pantalla pinta la cámara, los metros "
-                + "y el límite de velocidad en la página 1 (eso ya se vio en la moto el 24-nov).", 14, Ui.MUTED, false);
+                + "y el límite de velocidad en la página 1.", 14, Ui.MUTED, false);
         intro.setPadding(0, dp(8), 0, 0);
         p.addView(intro);
 
@@ -1637,6 +1641,12 @@ public final class MainActivity extends android.app.Activity {
         });
         alertValue = findRight(alert);
         c1.addView(alert);
+        c1.addView(Ui.divider(this));
+        radarListText = Ui.text(this, "", 13, Ui.MUTED, false);
+        radarListText.setPadding(dp(14), dp(10), dp(14), dp(4));
+        c1.addView(radarListText);
+        Button check = Ui.button(this, "Comprobar ahora", Ui.I_CLOCK, Ui.SECONDARY, v -> { if (service != null) { service.refreshRadarList(true); refresh(); } });
+        c1.addView(check, Ui.margins(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)), dp(14), dp(6), dp(14), dp(12)));
         p.addView(c1);
 
         p.addView(Ui.section(this, "Tráfico"));
@@ -1845,13 +1855,14 @@ public final class MainActivity extends android.app.Activity {
                             on ? "" : "Caducado", Ui.DIM, v -> closureInfo(c)));
                 }
             }
-            if (radarDataText.getTag() == null) {
-                int[] rc = s.radarCounts();
-                radarDataText.setTag("set");
-                radarDataText.setText(String.format(ES, "%,d radares fijos y %,d tramos de velocidad media en la app: los de la DGT (toda España salvo Cataluña y "
-                        + "País Vasco; su lista es de diciembre de 2025) y las cámaras de OpenStreetMap de Andalucía y Aragón, con su límite de velocidad cuando se conoce. "
-                        + "No hay radares móviles ni los de las policías locales.", rc[0], rc[1]));
-            }
+            int[] rc = s.radarCounts();
+            String rd = String.format(ES, "%,d radares fijos y %,d tramos de velocidad media en la app: los de la DGT (toda España salvo Cataluña y "
+                    + "País Vasco) y las cámaras de OpenStreetMap de Andalucía y Aragón, con su límite de velocidad cuando se conoce. "
+                    + "No hay radares móviles ni los de las policías locales. Una vez al mes, al preparar una ruta, la app mira si la DGT ha "
+                    + "cambiado su lista (unos 60 KB con los datos del móvil) y, si es así, la usa desde la ruta siguiente.", rc[0], rc[1]);
+            if (!rd.equals(radarDataText.getText().toString())) radarDataText.setText(rd);
+            String rl = s.radarListInfo();
+            if (!rl.equals(radarListText.getText().toString())) radarListText.setText(rl);
         }
 
         obdUi.refresh(s);

@@ -2443,6 +2443,7 @@ public final class NoodoeService extends Service {
         if (!keepMap) navSnap = new NavSnap();
         setNav(NavPhase.GPS_WAIT, "Obteniendo tu posición…");
         refreshTraffic(false); // the incidents of the DGT, while the GPS and the route take their time
+        refreshRadarList(false); // once a month, the list of cameras of the DGT
         new Thread(() -> {
             boolean gps = false;
             try {
@@ -2657,7 +2658,7 @@ public final class NoodoeService extends Service {
     /** Set after a question closed and opened the navigation on the display: its pictures must be uploaded again. */
     private volatile boolean reopened;
 
-    // ---- Speed cameras (DGT + OpenStreetMap, in the APK) and traffic incidents (DGT, live) (3-dic) ----
+    // ---- Speed cameras (DGT + OpenStreetMap: in the APK, and the DGT's list downloaded once a month) and traffic incidents (DGT, live) ----
 
     private List<Radars.Radar> radarData;
     private volatile List<Incidents.Incident> trafficData;
@@ -2670,7 +2671,11 @@ public final class NoodoeService extends Service {
 
     public boolean isRadarOn() { return preferences.getBoolean("radar_on", true); }
 
-    public void setRadarOn(boolean on) { preferences.edit().putBoolean("radar_on", on).apply(); log("RADAR option on = " + on); }
+    public void setRadarOn(boolean on) {
+        preferences.edit().putBoolean("radar_on", on).apply();
+        log("RADAR option on = " + on);
+        if (on) refreshRadarList(false);
+    }
 
     public boolean isRadarSections() { return preferences.getBoolean("radar_sections", true); }
 
@@ -2689,19 +2694,142 @@ public final class NoodoeService extends Service {
         if (on) refreshTraffic(true);
     }
 
-    /** All the cameras of the list in the APK (read once). */
+    /** When the DGT published the list in use ("" if unknown). */
+    private volatile String radarPublication = "";
+    private volatile String radarError;
+    private volatile long radarTriedAt;
+    private final java.util.concurrent.atomic.AtomicBoolean radarBusy = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** The list the app downloaded from the DGT and merged with the limits of OpenStreetMap of the APK (16-dic). */
+    private java.io.File radarFile() { return new java.io.File(new java.io.File(getFilesDir(), "radars"), "radares.tsv"); }
+
+    private String apkRadarText() throws IOException {
+        try (InputStream in = getResources().openRawResource(R.raw.radares)) { return new String(readAll(in), StandardCharsets.UTF_8); }
+    }
+
+    /**
+     * All the cameras (read once): the list downloaded from the DGT if there is one and it is not older than that of the APK (an update
+     * of the app may bring a newer one), else the list in the APK.
+     */
     synchronized List<Radars.Radar> radars() {
         if (radarData == null) {
-            try (InputStream in = getResources().openRawResource(R.raw.radares)) {
-                radarData = Radars.parse(new String(readAll(in), StandardCharsets.UTF_8));
-                log("RADARS loaded: " + radarData.size());
-            } catch (IOException | RuntimeException e) {
-                log("RADARS not loaded: " + e);
-                radarData = new java.util.ArrayList<>();
+            String apk = "";
+            try { apk = apkRadarText(); } catch (IOException | RuntimeException e) { log("RADARS list of the APK not read: " + e); }
+            String text = apk, from = "APK";
+            java.io.File f = radarFile();
+            if (f.exists()) {
+                try (InputStream in = new java.io.FileInputStream(f)) {
+                    String d = new String(readAll(in), StandardCharsets.UTF_8);
+                    if (Radars.fixedCount(Radars.parse(d)) >= Radars.DGT_MIN_FIXED
+                            && Radars.publicationOf(d).compareTo(Radars.publicationOf(apk)) >= 0) { text = d; from = "downloaded"; }
+                } catch (IOException | RuntimeException e) {
+                    log("RADARS downloaded list not read: " + e);
+                }
             }
+            radarData = Radars.parse(text);
+            radarPublication = Radars.publicationOf(text);
+            log("RADARS loaded: " + radarData.size() + " from the " + from + " list, DGT of " + radarPublication);
         }
         return radarData;
     }
+
+    /**
+     * Downloads the list of cameras of the DGT in the background, at most once a month (an hour after a failure; force: from the
+     * settings). A list that is the same as the one in use is not written again; a new one is merged with the limits of OpenStreetMap of
+     * the list in the APK and used from the next route. Only with the cameras on; not in rehearsals.
+     */
+    void refreshRadarList(boolean force) {
+        if (!isRadarOn() || dryRun) return;
+        long now = System.currentTimeMillis();
+        if (!force && Math.abs(now - preferences.getLong("radar_dgt_checked", 0)) < Radars.DGT_EVERY_MS) return;
+        if (!force && now - radarTriedAt < 3600_000L) return;
+        if (!radarBusy.compareAndSet(false, true)) return;
+        radarTriedAt = now;
+        new Thread(() -> {
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(Radars.DGT_URL).openConnection();
+                c.setConnectTimeout(15_000);
+                c.setReadTimeout(30_000);
+                c.setRequestProperty("User-Agent", "iBDoe/1.0 (Android navigation app)"); // generic: nothing about the user
+                c.setRequestProperty("Accept-Encoding", "gzip"); // 2 MB of XML travel as about 62 KB (checked on 16-dic)
+                byte[] raw;
+                try {
+                    int code = c.getResponseCode();
+                    if (code != 200) throw new IOException("HTTP " + code);
+                    try (InputStream in = c.getInputStream()) { raw = readAll(in); }
+                } finally {
+                    c.disconnect();
+                }
+                boolean gz = raw.length > 2 && (raw[0] & 0xFF) == 0x1F && (raw[1] & 0xFF) == 0x8B;
+                String xml;
+                if (gz) {
+                    try (InputStream in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(raw))) { xml = new String(readAll(in), StandardCharsets.UTF_8); }
+                } else {
+                    xml = new String(raw, StandardCharsets.UTF_8);
+                }
+                long t1 = SystemClock.elapsedRealtime();
+                String pub = Radars.dgtPublication(xml);
+                List<Radars.Radar> dgt = Radars.parseDgt(xml);
+                int fixed = Radars.fixedCount(dgt);
+                if (fixed < Radars.DGT_MIN_FIXED) throw new IOException("la lista llegó incompleta (" + fixed + " radares fijos)");
+                radars(); // the list in use, to compare
+                String current = radarPublication;
+                String what;
+                if (!pub.isEmpty() && pub.compareTo(current) <= 0) {
+                    what = pub.equals(current) ? "the same as the one in use" : "older than the one in use (" + current + "): not used";
+                } else {
+                    List<Radars.Radar> merged = Radars.merge(Radars.parse(apkRadarText()), dgt);
+                    java.io.File f = radarFile(), tmp = new java.io.File(f.getPath() + ".tmp");
+                    f.getParentFile().mkdirs();
+                    try (java.io.OutputStream o = new java.io.FileOutputStream(tmp)) { o.write(Radars.format(merged, pub).getBytes(StandardCharsets.UTF_8)); }
+                    if (!tmp.renameTo(f)) throw new IOException("no se pudo guardar la lista");
+                    int before = radarData == null ? 0 : radarData.size();
+                    synchronized (this) { radarData = merged; radarPublication = pub; }
+                    what = "NEW: " + before + " -> " + merged.size() + " cameras, saved";
+                    remarkPreparedRoute();
+                }
+                preferences.edit().putLong("radar_dgt_checked", System.currentTimeMillis()).apply();
+                radarError = null;
+                log(String.format(Locale.US, "RADARS DGT list of %s: %d cameras (%d fixed), %s; %d KB downloaded%s, %d ms download + %d ms reading", pub,
+                        dgt.size(), fixed, what, raw.length / 1024, gz ? " (gzip)" : " (NOT compressed)", t1 - t0, SystemClock.elapsedRealtime() - t1));
+            } catch (IOException | RuntimeException e) {
+                radarError = e instanceof java.net.UnknownHostException ? "sin conexión" : e instanceof java.net.SocketTimeoutException ? "no contesta" : e.getMessage();
+                log("RADARS DGT list download failed: " + e);
+            } finally {
+                radarBusy.set(false);
+            }
+        }, "radar-list").start();
+    }
+
+    /** A route on the phone waiting to be sent: its cameras and incidents on the map again (after a download). */
+    private void remarkPreparedRoute() {
+        NavSnap s = navSnap;
+        if (navRunning || s.phase != NavPhase.READY || s.route == null) return;
+        NavSnap c2 = s.copy();
+        c2.marks = marksOf(radarsOn(s.route), incidentsOn(s.route));
+        if (navSnap == s) navSnap = c2;
+    }
+
+    /** For the settings: the date of the list of the DGT in use and when it was last checked. */
+    public String radarListInfo() {
+        radars();
+        String pub = radarPublication;
+        StringBuilder sb = new StringBuilder("Lista de la DGT ");
+        sb.append(pub.length() >= 10 ? "publicada el " + Radars.spanishDate(pub) : "sin fecha");
+        if (!isRadarOn()) return sb.toString();
+        if (radarBusy.get()) return sb.append(" · comprobando si hay otra…").toString();
+        long at = preferences.getLong("radar_dgt_checked", 0);
+        if (at == 0) sb.append(" · aún sin comprobar desde el móvil");
+        else {
+            long days = (System.currentTimeMillis() - at) / 86_400_000L;
+            sb.append(" · comprobada ").append(days < 1 ? "hoy" : days == 1 ? "ayer" : "hace " + days + " días");
+        }
+        String err = radarError;
+        if (err != null) sb.append(" · último intento: ").append(err);
+        return sb.toString();
+    }
+
 
     /** How many fixed cameras and sections the app knows (for the settings). */
     public int[] radarCounts() {
@@ -3248,6 +3376,7 @@ public final class NoodoeService extends Service {
     private void loadGpx(final String xml, final String fileName, final boolean keep, final boolean reverse) {
         if (navRunning) { setTransferStatus("Termina antes la navegación para cargar otra ruta."); return; }
         refreshTraffic(false);
+        refreshRadarList(false);
         final int gen = prepGen.incrementAndGet();
         prepared = null;
         navSnap = new NavSnap();
