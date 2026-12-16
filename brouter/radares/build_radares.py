@@ -26,6 +26,7 @@ def main(xml, out, osm_files):
                 osm.append([float(p[0]), float(p[1]), limit_of(p[2]), False])
     rows = []
     root = ET.parse(xml).getroot()
+    pub = root.find('.//d:publicationTime', NS)
     for s in root.findall('.//d:predefinedLocationSet', NS):
         name = s.find('d:predefinedLocationSetName/d:value', NS).text
         for loc in s.findall('d:predefinedLocation', NS):
@@ -60,6 +61,8 @@ def main(xml, out, osm_files):
             extra += 1
     with open(out, 'w', encoding='utf-8') as w:
         w.write('# iBDoe radares: DGT (nap.dgt.es) + (c) OpenStreetMap contributors, ODbL\n')
+        if pub is not None and pub.text:
+            w.write('# dgt %s\n' % pub.text.strip())  # the app compares it with the list it downloads (Radars.publicationOf)
         for r in rows:
             w.write('%s\t%.6f\t%.6f\t%.6f\t%.6f\t%d\t%s\t%s\n' % tuple(r))
     fixed = sum(1 for r in rows if r[0] == 'F' and r[7] != 'osm')
