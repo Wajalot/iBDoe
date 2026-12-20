@@ -70,8 +70,13 @@ final class TrackRecorder {
 
     /** Stops and writes the GPX `name`.gpx into `dir` (another name if it exists). Null if nothing was recorded. */
     synchronized File finish(File dir, String name) throws IOException {
+        return finish(dir, name, Long.MAX_VALUE);
+    }
+
+    /** The same, keeping only the positions up to `untilMs` (GPS time): the ride ended there and the rest was the walk away. */
+    synchronized File finish(File dir, String name, long untilMs) throws IOException {
         if (out != null) { out.close(); out = null; }
-        return toGpx(work, dir, name);
+        return toGpx(work, dir, name, untilMs);
     }
 
     /** Stops without keeping anything. */
@@ -84,6 +89,11 @@ final class TrackRecorder {
 
     /** Turns a working file (also one left by a recording that was cut) into a GPX. Null, and the file deleted, if it has no points. */
     static File toGpx(File work, File dir, String name) throws IOException {
+        return toGpx(work, dir, name, Long.MAX_VALUE);
+    }
+
+    /** The same with the positions up to `untilMs` only. */
+    static File toGpx(File work, File dir, String name, long untilMs) throws IOException {
         if (!work.isFile()) return null;
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
@@ -100,6 +110,7 @@ final class TrackRecorder {
                 if (f.length < 3) continue;
                 try {
                     long t = Long.parseLong(f[0]);
+                    if (t > untilMs) continue;
                     double la = Double.parseDouble(f[1]), lo = Double.parseDouble(f[2]);
                     w.write(String.format(Locale.US, "<trkpt lat=\"%.7f\" lon=\"%.7f\">", la, lo));
                     if (f.length > 3 && !f[3].isEmpty()) w.write("<ele>" + f[3] + "</ele>");

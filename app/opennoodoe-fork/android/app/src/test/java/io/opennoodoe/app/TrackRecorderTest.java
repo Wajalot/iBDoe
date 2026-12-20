@@ -47,6 +47,20 @@ public class TrackRecorderTest {
         assertFalse(new File(dir, "Vacío.gpx").exists());
     }
 
+    @Test public void aRideThatEndedByItselfKeepsOnlyTheRideNotTheWalkAway() throws Exception {
+        File dir = tmp.newFolder("routes");
+        TrackRecorder r = new TrackRecorder(new File(dir, ".recording.csv"), 0);
+        long t = 1_700_000_000_000L;
+        r.fix(t, 37.0, -3.6, 5, 15, 700, true);
+        r.fix(t + 10_000, 37.001, -3.6, 5, 15, 700, true);
+        r.fix(t + 20_000, 37.002, -3.6, 5, 0, 700, true);       // parked here
+        r.fix(t + 300_000, 37.003, -3.6, 5, 1.2f, 700, true);   // five minutes later, walking home
+        File gpx = r.finish(dir, "Recorrido", t + 20_000 + 30_000);
+        GpxRoute g = GpxRoute.parse(new String(Files.readAllBytes(gpx.toPath()), StandardCharsets.UTF_8));
+        assertEquals(3, g.lat.length);
+        assertEquals(222, g.length(), 2);
+    }
+
     @Test public void fileNamesAreSafeAndNeverOverwrite() throws Exception {
         File dir = tmp.newFolder("r");
         assertEquals("Recorrido", TrackRecorder.safeFileName("  ../  "));

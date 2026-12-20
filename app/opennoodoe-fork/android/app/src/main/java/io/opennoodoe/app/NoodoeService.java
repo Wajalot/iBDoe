@@ -249,6 +249,9 @@ public final class NoodoeService extends Service {
         beginCaptureSession("service-start");
         initVoice();
         new Thread(this::recoverRecording, "track-recover").start();
+        IntentFilter rideFilter = new IntentFilter(rideAction());
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rideAlarmReceiver, rideFilter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(rideAlarmReceiver, rideFilter);
         running = this;
         MapStore maps = MapStore.get(this);
         MapStore.addListener(mapsChanged);
@@ -311,6 +314,8 @@ public final class NoodoeService extends Service {
         if (o != null) o.disconnect(); // a recording is kept first
         if (tts != null) tts.shutdown();
         unregisterReceiver(bluetoothReceiver);
+        unregisterReceiver(rideAlarmReceiver);
+        stopRideWatch();
         commandExecutor.shutdownNow();
         scheduler.shutdownNow();
         super.onDestroy();
@@ -2369,6 +2374,8 @@ public final class NoodoeService extends Service {
                 gpsFix = location;
                 gpsFixAt = SystemClock.elapsedRealtime();
                 TrackRecorder t = track;
+                RideEnd re = rideEnd;
+                if (t != null && re != null && location.hasSpeed()) re.speed(location.getSpeed(), SystemClock.elapsedRealtime());
                 if (t != null) t.fix(location.getTime(), location.getLatitude(), location.getLongitude(), location.getAccuracy(),
                         location.hasSpeed() ? location.getSpeed() : 0f, location.getAltitude(), location.hasAltitude());
             };
@@ -3294,7 +3301,7 @@ public final class NoodoeService extends Service {
 
             @Override public java.io.File folder() { return obdFolder(); }
 
-            @Override public void ended() { releaseObdGps(); }
+            @Override public void ended() { releaseObdGps(); rideCheck(); }
         });
         return obd;
     }
@@ -3375,7 +3382,9 @@ public final class NoodoeService extends Service {
             recoverRecording(); // a working file left by a recording that was cut becomes a route before a new one starts
             track = new TrackRecorder(trackWorkFile(), System.currentTimeMillis());
             trackStartedAt = SystemClock.elapsedRealtime();
+            rideEnd = new RideEnd();
             log("TRACK recording started");
+            rideCheck();
             NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification("GPS en uso"));
             return null;
@@ -3391,21 +3400,120 @@ public final class NoodoeService extends Service {
 
     /** Stops and keeps the ride as a saved route called `name`. Null if nothing was recorded (too few precise positions). */
     public synchronized RouteStore.Entry stopRecording(String name) throws java.io.IOException {
+        return stopRecording(name, Long.MAX_VALUE);
+    }
+
+    /** The same, keeping the positions up to `untilMs` (wall clock) only. */
+    private synchronized RouteStore.Entry stopRecording(String name, long untilMs) throws java.io.IOException {
         TrackRecorder t = track;
         if (t == null) return null;
         track = null;
+        stopRideWatch();
         long seconds = (SystemClock.elapsedRealtime() - trackStartedAt) / 1000;
         stopGps();
-        java.io.File gpx = t.finish(routeStore().dir, name);
-        log(String.format(Locale.US, "TRACK stopped: %d points, %.0f m, %s", t.points(), t.metres(), gpx == null ? "nothing kept" : gpx.getName()));
+        java.io.File gpx = t.finish(routeStore().dir, name, untilMs);
+        double km = t.metres() / 1000;
+        if (gpx != null && untilMs != Long.MAX_VALUE) { // cut: the distance and time of what was kept
+            km = GpxRoute.parse(new String(java.nio.file.Files.readAllBytes(gpx.toPath()), StandardCharsets.UTF_8)).length() / 1000;
+            seconds = Math.max(0, Math.min(seconds, (untilMs - t.startMs) / 1000));
+        }
+        log(String.format(Locale.US, "TRACK stopped: %d points, %.0f m, %s", t.points(), km * 1000, gpx == null ? "nothing kept" : gpx.getName()));
         if (gpx == null) return null;
-        return routeStore().addFile(gpx, name, RouteStore.RECORDED, t.metres() / 1000, 0, seconds, System.currentTimeMillis());
+        return routeStore().addFile(gpx, name, RouteStore.RECORDED, km, 0, seconds, System.currentTimeMillis());
+    }
+
+    // A ride recorded with the bike connected stops by itself, without asking, when the bike has been gone 15 minutes; see
+    // RideEnd. Checked every 30 s while the phone is awake and, asleep, by an alarm that wakes it.
+    private volatile RideEnd rideEnd;
+    private final android.os.Handler rideHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable rideTick = this::rideCheck;
+    private final Object rideLock = new Object();
+    private long rideAlarmAt = -1;
+
+    private String rideAction() { return getPackageName() + ".RIDE_CHECK"; }
+
+    private final BroadcastReceiver rideAlarmReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            synchronized (rideLock) { rideAlarmAt = -1; }
+            RideEnd r = rideEnd;
+            if (r != null) log(String.format(Locale.US, "TRACK alarm: bike %s", r.stopAt() < 0 ? "there" : "gone " + (SystemClock.elapsedRealtime() - r.endedAt()) / 1000 + " s"));
+            rideCheck();
+        }
+    };
+
+    /** Looks whether the recording is over by itself. Any thread: the stop itself runs on the main thread. */
+    void rideCheck() {
+        RideEnd r = rideEnd;
+        if (r == null || track == null) return;
+        long now = SystemClock.elapsedRealtime();
+        ObdLink o = obd;
+        r.bike(connected || (o != null && o.connected()), now);
+        if (r.over(now)) {
+            new Thread(this::endRideByItself, "ride-end").start(); // the GPX is written there, not on the main thread
+            return;
+        }
+        rideHandler.removeCallbacks(rideTick);
+        rideHandler.postDelayed(rideTick, 30_000);
+        long at = r.stopAt();
+        // Asleep, Android may deliver a non-exact alarm as late as 3/4 of its delay: steps of 4 minutes keep the stop close to
+        // the 15 minutes. With the bike there, a look every 15 minutes (an OBD2 adapter lost while the phone sleeps).
+        armRideAlarm(at >= 0 ? Math.min(at, now + 4 * 60_000) : r.bikeSeen() ? now + RideEnd.QUIET_MS : -1);
+    }
+
+    private void armRideAlarm(long at) {
+        synchronized (rideLock) {
+            if (at == rideAlarmAt) return;
+            android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am == null) return;
+            PendingIntent pi = PendingIntent.getBroadcast(this, 1, new Intent(rideAction()).setPackage(getPackageName()),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            if (at < 0) am.cancel(pi);
+            else am.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi); // not exact: a few minutes late is fine
+            rideAlarmAt = at;
+        }
+    }
+
+    private void stopRideWatch() {
+        rideEnd = null;
+        rideHandler.removeCallbacks(rideTick);
+        armRideAlarm(-1);
+    }
+
+    /** The bike has been gone 15 minutes and the phone has not ridden since: the ride is kept up to where it ended, without asking. */
+    private void endRideByItself() {
+        RouteStore.Entry e;
+        synchronized (this) { // the tick and the alarm may both get here
+            RideEnd r = rideEnd;
+            long now = SystemClock.elapsedRealtime();
+            if (r == null || track == null || !r.over(now)) return;
+            long endedWall = System.currentTimeMillis() - (now - r.endedAt());
+            String name = "Recorrido " + new java.text.SimpleDateFormat("d MMM HH:mm", new Locale("es", "ES")).format(new java.util.Date(endedWall));
+            log(String.format(Locale.US, "TRACK stopping by itself: the bike gone and no riding for %d min", (now - r.endedAt()) / 60_000));
+            try {
+                e = stopRecording(name, endedWall + 30_000); // half a minute of margin: the GPS clock and ours differ a little
+            } catch (java.io.IOException | RuntimeException ex) {
+                log("TRACK not kept: " + ex);
+                e = null;
+            }
+        }
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        Intent open = new Intent(this, MainActivity.class).putExtra("tab", e != null ? "rutas" : "grabar")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        manager.notify(NOTIFICATION_ID + 1, b.setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle(e != null ? "Recorrido guardado: " + e.name : "Grabación parada")
+                .setContentText(e != null ? String.format(new Locale("es", "ES"), "%.1f km. La moto llevaba 15 minutos desconectada.", e.km)
+                        : "La moto llevaba 15 minutos desconectada. No había posiciones GPS buenas suficientes para guardarlo.")
+                .setContentIntent(pi).setAutoCancel(true).build());
     }
 
     public synchronized void discardRecording() {
         TrackRecorder t = track;
         if (t == null) return;
         track = null;
+        stopRideWatch();
         t.discard();
         stopGps();
         log("TRACK discarded");
@@ -4751,6 +4859,7 @@ public final class NoodoeService extends Service {
                 framedProtocol = bootstrapInfo.supportsFramedProtocol();
                 deviceInfoText = "Bootstrap: " + bootstrapInfo;
                 connected = true;
+                rideCheck();
                 sendIndex = 0;
                 expectedReceiveIndex = 128;
                 lastReceiveIndex = 0;
@@ -5663,6 +5772,7 @@ public final class NoodoeService extends Service {
         input = null;
         output = null;
         connected = false;
+        rideCheck();
         framedProtocol = false;
         cancelFuture(telemetryFuture);
         telemetryFuture = null;

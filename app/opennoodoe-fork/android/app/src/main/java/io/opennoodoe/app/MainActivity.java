@@ -1435,7 +1435,7 @@ public final class MainActivity extends android.app.Activity {
         sl.gravity = Gravity.CENTER_HORIZONTAL;
         sl.topMargin = dp(26);
         recIdle.addView(start, sl);
-        TextView note = Ui.text(this, "Al terminar le pones nombre y queda en Rutas guardadas. Se puede exportar a GPX.", 13, Ui.MUTED, false);
+        TextView note = Ui.text(this, "Al terminar le pones nombre y queda en Rutas guardadas. Se puede exportar a GPX. Si se te olvida parar: con la moto 15 minutos desconectada, se guarda sola.", 13, Ui.MUTED, false);
         note.setGravity(Gravity.CENTER);
         note.setPadding(dp(10), dp(16), dp(10), 0);
         recIdle.addView(note);
@@ -1526,9 +1526,13 @@ public final class MainActivity extends android.app.Activity {
         String def = "Recorrido " + new SimpleDateFormat("d MMM HH:mm", ES).format(new Date());
         askName("Nombre del recorrido", def, name -> worker.execute(() -> {
             try {
+                boolean already = !service.isRecording(); // it stopped by itself while the name was being written
                 RouteStore.Entry e = service.stopRecording(name);
                 runOnUiThread(() -> {
-                    if (e == null) {
+                    if (already) {
+                        Toast.makeText(this, "Ya se había guardado sola (la moto llevaba 15 minutos desconectada): está en Rutas.", Toast.LENGTH_LONG).show();
+                        showTab(TAB_ROUTES);
+                    } else if (e == null) {
                         Toast.makeText(this, "No se ha guardado: no hubo posiciones GPS buenas suficientes.", Toast.LENGTH_LONG).show();
                     } else {
                         Toast.makeText(this, "Guardado en Rutas: " + e.name + " (" + km(e.km) + ")", Toast.LENGTH_LONG).show();
