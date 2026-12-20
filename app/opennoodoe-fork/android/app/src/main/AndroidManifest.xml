@@ -51,15 +51,26 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="geo" />
             </intent-filter>
+            <!-- Google Maps links. One filter per kind: inside a filter Android mixes every host with every path, so a "/maps"
+                 prefix for google.com would also be asked of maps.app.goo.gl/AbC (and those short links, the ones WhatsApp
+                 carries, never offered iBDoe). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="maps.app.goo.gl" />
-                <data android:scheme="https" android:host="goo.gl" android:pathPrefix="/maps" />
-                <data android:scheme="https" android:host="maps.google.com" />
-                <data android:scheme="https" android:host="www.google.com" android:pathPrefix="/maps" />
-                <data android:scheme="https" android:host="google.com" android:pathPrefix="/maps" />
+                <data android:scheme="https" />
+                <data android:host="maps.app.goo.gl" />
+                <data android:host="maps.google.com" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="goo.gl" />
+                <data android:host="www.google.com" />
+                <data android:host="google.com" />
+                <data android:pathPrefix="/maps" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

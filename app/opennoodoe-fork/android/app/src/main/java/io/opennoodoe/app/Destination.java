@@ -73,53 +73,113 @@ final class Destination {
     static final class Resolved {
         double[] coords;
         String placeText;
+        /** True when the link could not be followed to its end (no network, a timeout, an error of Google): worth trying again. */
+        boolean networkFailed;
+        /** For the log, never the link itself: how many hops and where it stopped ("hop 2: HTTP 200", "hop 1: SocketTimeoutException"). */
+        String trace = "";
     }
+
+    /** One request of a redirect chain: the HTTP code and the Location header (null when there is none). */
+    static final class Hop {
+        final int code;
+        final String location;
+        Hop(int code, String location) { this.code = code; this.location = location; }
+    }
+
+    /** How a hop is fetched: the network in the app, a fake in the tests. */
+    interface Fetcher { Hop fetch(String url) throws java.io.IOException; }
+
+    static final Fetcher NETWORK = url -> {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        try {
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+            c.setRequestProperty("Accept-Language", "es-ES,es;q=0.9");
+            return new Hop(c.getResponseCode(), c.getHeaderField("Location"));
+        } finally {
+            c.disconnect();
+        }
+    };
+
+    /** Attempts of the whole chain when the network fails (a short link in the street, with a weak signal: 17-dic). */
+    static final int ATTEMPTS = 3;
 
     /**
      * Follows the redirects of a Google Maps link (at most 8 hops, 8 s each) without downloading the pages. Coordinates in any of the
      * URLs win. A business ("place") link carries no coordinates, only "name, address": that text comes back for a search. Stops at the
-     * cookie-consent page of Google (it would only loop). Needs the network: call it off the main thread. Sends only the link itself.
+     * cookie-consent page of Google (it would only loop) after reading the link it would continue to. If the network fails on the way,
+     * the chain starts again, up to {@link #ATTEMPTS} times. Needs the network: call it off the main thread. Sends only the link itself.
      */
     static Resolved resolveLink(String link) {
+        return resolveLink(link, NETWORK, 1500);
+    }
+
+    static Resolved resolveLink(String link, Fetcher fetcher, long pauseMs) {
+        Resolved out = null;
+        StringBuilder trace = new StringBuilder();
+        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
+            out = followOnce(link, fetcher);
+            trace.append(trace.length() == 0 ? "" : "; ").append(out.trace);
+            if (out.coords != null || out.placeText != null || !out.networkFailed) break;
+            if (attempt < ATTEMPTS && pauseMs > 0) {
+                try { Thread.sleep(pauseMs * attempt); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        out.trace = trace.toString();
+        return out;
+    }
+
+    private static Resolved followOnce(String link, Fetcher fetcher) {
         Resolved out = new Resolved();
         String url = link;
-        for (int hop = 0; hop < 8 && url != null; hop++) {
+        for (int hop = 1; hop <= 8 && url != null; hop++) {
             double[] d = parse(url);
-            if (d != null) { out.coords = d; return out; }
+            if (d != null) { out.coords = d; out.trace = "hop " + hop + ": coordinates"; return out; }
             String place = placeTextOf(url);
             if (place != null) out.placeText = place;
-            if (url.contains("consent.google.")) return out;
+            if (url.contains("consent.google.")) { out.trace = "hop " + hop + ": consent page"; return out; }
+            Hop h;
             try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(8000);
-                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
-                c.setRequestProperty("Accept-Language", "es-ES,es;q=0.9");
-                int code = c.getResponseCode();
-                String loc = c.getHeaderField("Location");
-                c.disconnect();
-                if (code >= 300 && code < 400 && loc != null) {
-                    String next = new java.net.URL(new java.net.URL(url), loc).toString();
-                    if (next.contains("consent.google.")) {
-                        Matcher m = Pattern.compile("[?&]continue=([^&]+)").matcher(next);
-                        if (m.find()) {
-                            String cont = URLDecoder.decode(m.group(1), "UTF-8");
-                            double[] cd = parse(cont);
-                            if (cd != null) { out.coords = cd; return out; }
-                            String cp = placeTextOf(cont);
-                            if (cp != null) out.placeText = cp;
-                        }
-                        return out;
-                    }
-                    url = next;
-                } else {
+                h = fetcher.fetch(url);
+            } catch (java.io.IOException | RuntimeException e) {
+                out.networkFailed = true;
+                out.trace = "hop " + hop + ": " + e.getClass().getSimpleName();
+                return out;
+            }
+            if (h.code >= 300 && h.code < 400 && h.location != null) {
+                String next;
+                try {
+                    next = new java.net.URL(new java.net.URL(url), h.location).toString();
+                } catch (java.net.MalformedURLException e) {
+                    out.trace = "hop " + hop + ": bad redirect";
                     return out;
                 }
-            } catch (java.io.IOException | RuntimeException e) {
+                if (next.contains("consent.google.")) {
+                    Matcher m = Pattern.compile("[?&]continue=([^&]+)").matcher(next);
+                    if (m.find()) {
+                        try {
+                            String cont = URLDecoder.decode(m.group(1), "UTF-8");
+                            double[] cd = parse(cont);
+                            if (cd != null) { out.coords = cd; out.trace = "hop " + hop + ": coordinates behind the consent page"; return out; }
+                            String cp = placeTextOf(cont);
+                            if (cp != null) out.placeText = cp;
+                        } catch (java.io.UnsupportedEncodingException | IllegalArgumentException ignored) { /* nothing more to read */ }
+                    }
+                    out.trace = "hop " + hop + ": consent page" + (out.placeText != null ? ", address read" : "");
+                    return out;
+                }
+                url = next;
+            } else {
+                // A page instead of a redirect: Google answers 5xx/429 when it is busy or wary (worth another try), 200/404 when the link
+                // simply leads nowhere useful.
+                out.networkFailed = h.code >= 500 || h.code == 429;
+                out.trace = "hop " + hop + ": HTTP " + h.code;
                 return out;
             }
         }
+        if (out.trace.isEmpty()) out.trace = "too many redirects";
         return out;
     }
 

@@ -111,7 +111,8 @@ public final class MainActivity extends android.app.Activity {
     private LinearLayout recIdle, recActive;
     private TextView recTime, recDist, recSpeed, recAvg, recPoints, recGps;
     // Ajustes
-    private LinearLayout motoRowBox, batteryRowBox;
+    private LinearLayout motoRowBox, batteryRowBox, linksRowBox;
+    private String lastLinksKey;
     private String lastMotoKey = "", lastBatteryKey = "";
     private Switch voiceSwitch, mapSwitch2, highwaySwitch2;
     // "Navegar solo con el móvil", cameras and traffic (3-dic)
@@ -1584,6 +1585,12 @@ public final class MainActivity extends android.app.Activity {
         c2.addView(highwaySwitch2);
         c2.addView(Ui.divider(this));
         c2.addView(Ui.listRow(this, Ui.I_CAMERA, Ui.MAGENTA, "Radares y tráfico", "Avisos de radares e incidencias", null, 0, v -> showRadars()));
+        if (Build.VERSION.SDK_INT >= 31) { // before Android 12, a tapped map link already offers iBDoe
+            c2.addView(Ui.divider(this));
+            linksRowBox = new LinearLayout(this);
+            linksRowBox.setOrientation(LinearLayout.VERTICAL);
+            c2.addView(linksRowBox);
+        }
         p.addView(c2);
         obdUi.buildSettings(p, mapSwitch2);
 
@@ -1616,6 +1623,41 @@ public final class MainActivity extends android.app.Activity {
     private void updateMapsInfo() {
         String t = mapsUi.summary();
         if (!t.contentEquals(mapsValue.getText())) mapsValue.setText(t);
+    }
+
+    /**
+     * Whether a tapped Google Maps short link opens iBDoe (Android 12+: only if the rider allowed it in «Abrir de forma predeterminada»;
+     * otherwise Android sends it to the browser). Null before Android 12 or when Android does not say.
+     */
+    private Boolean mapLinksOpenHere() {
+        if (Build.VERSION.SDK_INT < 31) return null;
+        try {
+            android.content.pm.verify.domain.DomainVerificationManager m = getSystemService(android.content.pm.verify.domain.DomainVerificationManager.class);
+            android.content.pm.verify.domain.DomainVerificationUserState st = m == null ? null : m.getDomainVerificationUserState(getPackageName());
+            if (st == null) return null;
+            Integer state = st.getHostToStateMap().get("maps.app.goo.gl");
+            return st.isLinkHandlingAllowed() && state != null && state != android.content.pm.verify.domain.DomainVerificationUserState.DOMAIN_STATE_NONE;
+        } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException e) {
+            return null;
+        }
+    }
+
+    private void askMapLinks() {
+        boolean yes = Boolean.TRUE.equals(mapLinksOpenHere());
+        String text = yes
+                ? "Al tocar un enlace de Google Maps (en WhatsApp, Telegram o un correo) se abre iBDoe con ese destino.\n\nPara volver al navegador, en el ajuste de Android quita «maps.app.goo.gl» de los enlaces de iBDoe."
+                : "Android abre los enlaces de Google Maps en el navegador, salvo que le digas que los abra iBDoe.\n\n"
+                  + "En el ajuste que se abre: «Añadir enlaces» (o «Abrir enlaces compatibles») y marca maps.app.goo.gl y los demás de Google Maps.\n\n"
+                  + "Sin hacerlo, siempre puedes mantener pulsado el mensaje y usar Compartir → iBDoe, o copiar el enlace y abrir iBDoe.";
+        new AlertDialog.Builder(this).setTitle("Enlaces de Google Maps").setMessage(text)
+                .setPositiveButton("Abrir el ajuste", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Uri.parse("package:" + getPackageName())));
+                    } catch (RuntimeException e) {
+                        openAppDetails();
+                    }
+                })
+                .setNegativeButton("Cerrar", null).show();
     }
 
     /** The web of iBDoe: instructions, privacy policy, terms of use and licences. */
@@ -1885,6 +1927,18 @@ public final class MainActivity extends android.app.Activity {
             String mn = chosen ? s.selectedDeviceName() : "";
             String detail = (mn.isEmpty() ? "" : "Pantalla: " + mn + " · ") + (!usable ? "Elegir" : moto ? "Cambiar" : "Conectar");
             motoRowBox.addView(Ui.listRow(this, Ui.I_MOTO, moto ? Ui.GREEN : Ui.CYAN, "Moto", detail, status, moto ? Ui.GREEN : !usable ? Ui.AMBER : Ui.MUTED, v -> motoButton()));
+        }
+        if (linksRowBox != null) {
+            Boolean on = mapLinksOpenHere();
+            String lk = String.valueOf(on);
+            if (!lk.equals(lastLinksKey)) {
+                lastLinksKey = lk;
+                linksRowBox.removeAllViews();
+                boolean yes = Boolean.TRUE.equals(on);
+                linksRowBox.addView(Ui.listRow(this, Ui.I_PIN, yes ? Ui.GREEN : Ui.CYAN, "Enlaces de Google Maps",
+                        yes ? "Al tocar uno (en WhatsApp, por ejemplo) se abre iBDoe" : "Al tocar uno se abre el navegador",
+                        yes ? "iBDoe" : "Navegador", yes ? Ui.GREEN : Ui.MUTED, v -> askMapLinks()));
+            }
         }
         String bk = String.valueOf(batteryFree());
         if (!bk.equals(lastBatteryKey)) {
@@ -2240,17 +2294,26 @@ public final class MainActivity extends android.app.Activity {
         new Thread(() -> {
             Destination.Resolved r = Destination.resolveLink(link);
             if (r.coords != null) {
-                log("DEST link -> coordinates");
+                log("DEST link -> coordinates (" + r.trace + ")");
                 runOnUiThread(() -> useDestination(r.coords, null));
                 return;
             }
             if (r.placeText == null) {
-                log("DEST link without coordinates nor address");
-                runOnUiThread(() -> Toast.makeText(this, "Ese enlace no trae ni coordenadas ni dirección. Prueba a buscar el sitio por su nombre.", Toast.LENGTH_LONG).show());
+                log("DEST link without coordinates nor address (" + r.trace + ")"); // never the link: it can be someone's home
+                runOnUiThread(() -> {
+                    if (r.networkFailed) {
+                        new AlertDialog.Builder(this).setTitle("No he podido abrir el enlace")
+                                .setMessage("Google no ha contestado (" + Destination.ATTEMPTS + " intentos). Suele ser la cobertura: prueba otra vez en un momento.")
+                                .setPositiveButton("Probar otra vez", (dlg, w) -> acceptDestination(t))
+                                .setNegativeButton("Cerrar", null).show();
+                    } else {
+                        Toast.makeText(this, "Ese enlace no trae ni coordenadas ni dirección. Prueba a buscar el sitio por su nombre.", Toast.LENGTH_LONG).show();
+                    }
+                });
                 return;
             }
             List<PlaceSearch.Place> found = PlaceSearch.searchAddress(app, r.placeText, 5);
-            log("DEST link address search: " + found.size() + " results" + (found.isEmpty() ? "" : (found.get(0).osm ? " (OpenStreetMap)" : " (Google)")) + describe(found));
+            log("DEST link (" + r.trace + ") address search: " + found.size() + " results" + (found.isEmpty() ? "" : (found.get(0).osm ? " (OpenStreetMap)" : " (Google)")) + describe(found));
             runOnUiThread(() -> {
                 if (found.isEmpty()) {
                     Toast.makeText(this, "No encuentro esa dirección. Busca el sitio por su nombre o comparte una chincheta del mapa.", Toast.LENGTH_LONG).show();

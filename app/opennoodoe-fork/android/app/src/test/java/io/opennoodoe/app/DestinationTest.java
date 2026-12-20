@@ -79,4 +79,64 @@ public class DestinationTest {
         assertFalse(PlaceSearch.asksForMore("Lanjaron, Granada", "Lanjarón", "Lanjarón", "Granada", "Andalucía", "España"));
         assertFalse(PlaceSearch.asksForMore("18420 Lanjarón, Granada", "Lanjarón", null, "Granada", "Andalucía", "España"));
     }
+
+    // ---- following a short link (17-dic: the first try in the street failed, the same link worked a minute later)
+
+    private static final String SHORT = "https://maps.app.goo.gl/AbCdEf123?g_st=iw";
+    private static final String TO_ADDRESS = "https://maps.google.com?q=C.+Gran+V%C3%ADa+de+Col%C3%B3n,+1,+Centro,+18001+Granada&ftid=0xd71fc:0x1234&entry=gps";
+    private static final String TO_CONSENT = "https://consent.google.com/m?continue=https://maps.google.com/maps?q%3DC.%2BGran%2BV%25C3%25ADa%2Bde%2BCol%25C3%25B3n,%2B1,%2BCentro,%2B18001%2BGranada&gl=ES";
+
+    /** A fake Google: a list of answers, one per request; an IOException where the network fails. */
+    private static Destination.Fetcher google(Object... answers) {
+        final int[] i = {0};
+        return url -> {
+            Object a = answers[Math.min(i[0]++, answers.length - 1)];
+            if (a instanceof java.io.IOException) throw (java.io.IOException) a;
+            return (Destination.Hop) a;
+        };
+    }
+
+    @Test public void aShortLinkGivesTheAddressOfThePlace() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new Destination.Hop(302, TO_ADDRESS), new Destination.Hop(302, TO_CONSENT)), 0);
+        assertNull(r.coords);
+        assertEquals("C. Gran Vía de Colón, 1, Centro, 18001 Granada", r.placeText);
+        assertFalse(r.networkFailed);
+    }
+
+    @Test public void aNetworkFailureIsTriedAgain() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new java.net.SocketTimeoutException(), new Destination.Hop(302, TO_ADDRESS),
+                new Destination.Hop(302, TO_CONSENT)), 0);
+        assertEquals("C. Gran Vía de Colón, 1, Centro, 18001 Granada", r.placeText);
+        assertTrue(r.trace, r.trace.startsWith("hop 1: SocketTimeoutException; "));
+    }
+
+    @Test public void aFailureAfterTheAddressStillUsesTheAddress() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new Destination.Hop(302, TO_ADDRESS), new java.net.UnknownHostException()), 0);
+        assertEquals("C. Gran Vía de Colón, 1, Centro, 18001 Granada", r.placeText);
+    }
+
+    @Test public void withoutNetworkItSaysSoAfterThreeTries() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new java.net.UnknownHostException()), 0);
+        assertNull(r.placeText);
+        assertTrue(r.networkFailed);
+        assertEquals(3, r.trace.split("; ").length);
+    }
+
+    @Test public void theAddressBehindTheConsentPageIsRead() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new Destination.Hop(302, TO_CONSENT)), 0);
+        assertEquals("C. Gran Vía de Colón, 1, Centro, 18001 Granada", r.placeText);
+    }
+
+    @Test public void aLinkThatLeadsNowhereIsNotTriedAgain() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new Destination.Hop(200, null), new Destination.Hop(302, TO_ADDRESS)), 0);
+        assertNull(r.placeText);
+        assertFalse(r.networkFailed);
+        assertEquals("hop 1: HTTP 200", r.trace);
+    }
+
+    @Test public void coordinatesOnTheWayWin() {
+        Destination.Resolved r = Destination.resolveLink(SHORT, google(new Destination.Hop(302, "https://www.google.com/maps/place/Sitio/@37.1765,-3.5979,17z")), 0);
+        assertArrayEquals(new double[]{37.1765, -3.5979}, r.coords, 1e-6);
+    }
 }
+
