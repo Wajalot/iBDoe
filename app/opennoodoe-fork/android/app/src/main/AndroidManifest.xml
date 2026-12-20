@@ -110,6 +110,15 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
 
+        <!-- The map downloads (DownloadManager) say here that they ended, also with the app closed. Exported: the system's download
+             service sends it; MapStore only acts on its own download ids and checks every file. -->
+        <receiver
+            android:name=".MapDownloadReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

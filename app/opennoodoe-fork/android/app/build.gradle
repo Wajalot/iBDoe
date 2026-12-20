@@ -31,11 +31,14 @@ android {
     compileSdk 36
 
     defaultConfig {
-        applicationId "io.opennoodoe.app"
+        // Own package since 20-dic (lite48, the first APK for other riders): io.opennoodoe.app was the namespace of the upstream
+        // project. The Java package stays io.opennoodoe.app.
+        applicationId "eu.ibarra.ibdoe"
         minSdk 23
         targetSdk 36
-        versionCode 37
-        versionName "0.10.1"
+        // One number per delivery (0.48 = lite48). It has to grow with every APK, or Android refuses to install it over the last one.
+        versionCode 48
+        versionName "0.48"
 
         testInstrumentationRunner "android.test.InstrumentationTestRunner"
     }
@@ -53,15 +56,11 @@ android {
 
     // Two apps from the same code (5-dic): "normal" is iBDoe; "pruebas" is "iBDoe Pruebas", a separate app for display
     // tests with the camera (src/pruebas), installed next to it. Only one of the two may hold the link to the display.
-    // The ids end in .dev / .pruebas so they live next to the upstream OpenNoodoe app (the release package is renamed
-    // before Google Play).
     flavorDimensions = ["uso"]
     productFlavors {
         normal {
             dimension "uso"
             isDefault true
-            applicationIdSuffix ".dev"
-            versionNameSuffix "-dev-lite47"
         }
         pruebas {
             dimension "uso"
@@ -71,24 +70,22 @@ android {
     }
 
     buildTypes {
+        // Debug and release are signed with the same key when it is there, so one installs over the other without losing data
+        // (debug carries the rehearsals; release is what other riders get).
         debug {
+            versionNameSuffix "-dev"
+            if (!releaseSigning.isEmpty()) {
+                signingConfig signingConfigs.release
+            }
         }
-        // The APK for other riders (20-dic, the Telegram group): like debug (signed with the debug key of this PC, so it installs over
-        // the developer's), but not debuggable and without the test files of the rehearsals, which are in src/debug only (test routes and
-        // pre-rendered maps of his area).
-        grupo {
-            initWith debug
-            debuggable false
-            matchingFallbacks = ["debug"]
-            versionNameSuffix "-grupo"
-        }
+        // The APK for other riders: not debuggable and without the files of the rehearsals, which are in src/debug only (test routes and
+        // pre-rendered maps of one area). Not shrunk: the APK is about 1 MB, and BRouter loads part of its code by reflection.
         release {
             if (!releaseSigning.isEmpty()) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled true
-            shrinkResources true
-            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            minifyEnabled false
+            shrinkResources false
         }
     }
 
@@ -130,7 +127,7 @@ def verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
         }
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyReleaseSigning) }
+tasks.matching { it.name ==~ /pre\w*ReleaseBuild/ }.configureEach { dependsOn(verifyReleaseSigning) }
 
 dependencies {
     // BRouter 1.7.10 (MIT), routing-only jar: copied from brouter/prog/ (not in git; see CLAUDE.md)

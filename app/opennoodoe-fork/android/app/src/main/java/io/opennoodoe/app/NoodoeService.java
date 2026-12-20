@@ -249,6 +249,11 @@ public final class NoodoeService extends Service {
         beginCaptureSession("service-start");
         initVoice();
         new Thread(this::recoverRecording, "track-recover").start();
+        running = this;
+        MapStore maps = MapStore.get(this);
+        MapStore.addListener(mapsChanged);
+        maps.reconcileAsync(); // downloads that ended while the app was closed
+        maps.checkAsync(false); // the lists of the map server, once a day
         log("=== iBDoe (fork of OpenNoodoe) " + BuildConfig.VERSION_NAME
                 + " service started; automatic SPP reconnect is enabled ===");
     }
@@ -295,6 +300,8 @@ public final class NoodoeService extends Service {
 
     @Override
     public void onDestroy() {
+        MapStore.removeListener(mapsChanged);
+        if (running == this) running = null;
         connectionGeneration.incrementAndGet();
         cancelFuture(lightOffFuture);
         cancelFuture(oqcStopFuture);
@@ -2225,6 +2232,9 @@ public final class NoodoeService extends Service {
         String radarText, incidentText; // the next camera / incident ahead, for the screen of the phone (null: none close)
         int radarLimit;             // the speed limit of that camera (km/h, 0 = unknown): the speed turns red above it
         double[][] marks;           // cameras and incidents on the route for the map: {e, n, kind, limit}; kinds in MARK_*
+        List<String> missingMaps;   // ERROR for want of these route maps (W5_N40…): the screen offers them
+        List<MapCatalog.Province> streetsAlong; // READY: provinces of the route without their streets on the phone
+        int routeSeconds;           // READY: BRouter's estimate of the time of the whole route (0 = unknown)
 
         NavSnap copy() {
             NavSnap c = new NavSnap();
@@ -2233,7 +2243,7 @@ public final class NoodoeService extends Service {
             c.lost = lost; c.gpsOk = gpsOk; c.motoConnected = motoConnected; c.street = street; c.nextText = nextText;
             c.etaMin = etaMin; c.dest = dest; c.nextNamed = nextNamed; c.nextNamedMetres = nextNamedMetres; c.modeText = modeText;
             c.nextIcon = nextIcon; c.nextExit = nextExit; c.phoneOnly = phoneOnly; c.radarText = radarText; c.incidentText = incidentText;
-            c.marks = marks; c.radarLimit = radarLimit;
+            c.marks = marks; c.radarLimit = radarLimit; c.missingMaps = missingMaps; c.streetsAlong = streetsAlong; c.routeSeconds = routeSeconds;
             return c;
         }
     }
@@ -2256,6 +2266,25 @@ public final class NoodoeService extends Service {
     /** Rehearsal pace (ms per pass): 30 by default; slower (adb --ei drydelay 400) to look at the screen of the phone while it runs. */
     volatile int dryTickMs = 30;
     private RoadTiles roadTiles;
+    private int roadTilesGen = -1; // MapStore.generation() when roadTiles was made
+    /** How to calculate again the route that failed for want of route maps (prepareRoute or loadGpx with its arguments). */
+    private volatile Runnable retryPrep;
+
+    /**
+     * The maps on the phone changed (a province or a route map installed or deleted): the street tiles are read again, and a route
+     * that could not be calculated for want of a route map is calculated now if they are all there.
+     */
+    private final Runnable mapsChanged = () -> {
+        Runnable retry = retryPrep;
+        NavSnap n = navSnap;
+        if (retry != null && n.phase == NavPhase.ERROR && n.missingMaps != null && !navRunning) {
+            for (String m : n.missingMaps) if (!MapStore.get(this).hasRouteMap(m)) return;
+            retryPrep = null;
+            log("MAPS the route maps that were missing are here: calculating the route again");
+            retry.run();
+        }
+    };
+
     private NavMap.Roads bundledRoads, lastRoadsLogged;
     private boolean profilesReady;
 
@@ -2400,7 +2429,10 @@ public final class NoodoeService extends Service {
     /** The street map around a position: tiles of the province, else the bundled map of Granada city. */
     private NavMap.Roads roadsAt(double lat, double lon) {
         try {
-            if (roadTiles == null) roadTiles = new RoadTiles(new java.io.File(getExternalFilesDir(null), "roads"), ORIGIN_LAT, ORIGIN_LON);
+            if (roadTiles == null || roadTilesGen != MapStore.generation()) {
+                roadTilesGen = MapStore.generation();
+                roadTiles = new RoadTiles(new java.io.File(getExternalFilesDir(null), "roads"), ORIGIN_LAT, ORIGIN_LON);
+            }
             if (roadTiles.available()) {
                 NavMap.Roads r = roadTiles.around(lat, lon);
                 if (r != null) {
@@ -2432,11 +2464,45 @@ public final class NoodoeService extends Service {
     /** Computes the route from the current position to the destination for the preview on the phone (needs a GPS fix, not the bike). */
     public void prepareRoute() { prepareRoute(false); }
 
+    /**
+     * The route cannot be calculated for want of route maps: the screen offers them (the sheet "Esta ruta sale de tus mapas"), and
+     * the route is calculated by itself when they arrive ({@link #mapsChanged}).
+     */
+    private void needRouteMaps(List<String> missing, Runnable retry, String what) {
+        retryPrep = retry;
+        NavSnap s = new NavSnap();
+        s.phase = NavPhase.ERROR;
+        s.dest = liveDest;
+        s.gpsOk = gpsGood(); s.motoConnected = connected && framedProtocol;
+        s.missingMaps = new java.util.ArrayList<>(missing);
+        List<String> zones = new java.util.ArrayList<>();
+        for (String m : missing) zones.add(MapStore.zone(m));
+        s.message = "Para calcular " + what + " me falta " + (missing.size() == 1 ? "el mapa de rutas " + zones.get(0)
+                : "los mapas de rutas " + String.join(", ", zones.subList(0, zones.size() - 1)) + " y " + zones.get(zones.size() - 1)) + ".";
+        navSnap = s;
+        setTransferStatus(s.message);
+        log("MAPS route maps missing for " + what + ": " + missing);
+    }
+
+    /** The provinces a route goes through whose streets the phone does not have (offered when the route is ready). */
+    private List<MapCatalog.Province> streetsAlong(NavMap.Route route) {
+        try {
+            int n = route.e.length;
+            double[] lat = new double[n], lon = new double[n];
+            for (int i = 0; i < n; i++) { double[] ll = latLonOf(route.e[i], route.n[i]); lat[i] = ll[0]; lon[i] = ll[1]; }
+            return MapStore.get(this).provincesWithoutStreets(lat, lon);
+        } catch (RuntimeException e) {
+            log("MAPS streets along the route: " + e);
+            return java.util.Collections.emptyList();
+        }
+    }
+
     /** keepMap: the route on the screen stays until the new one is ready (calculated again after a street was closed). */
     private void prepareRoute(boolean keepMap) {
         final double[] dest = liveDest;
         if (dest == null || navRunning) return;
         final int gen = prepGen.incrementAndGet();
+        retryPrep = null;
         prepared = null;
         if (!keepMap) navSnap = new NavSnap();
         setNav(NavPhase.GPS_WAIT, "Obteniendo tu posición…");
@@ -2454,6 +2520,11 @@ public final class NoodoeService extends Service {
                 if (gen != prepGen.get() || navRunning) return;
                 android.location.Location f = gpsFix;
                 if (f == null) return;
+                // BRouter takes a missing route map for land without roads: it fails or goes round. Its tiles of 5 x 5 degrees where
+                // the route starts and ends (and between them) have to be on the phone; 0.02 degrees of margin for a point on an edge.
+                List<String> miss = MapStore.get(this).missingRouteMaps(Math.min(f.getLatitude(), dest[0]) - 0.02, Math.max(f.getLatitude(), dest[0]) + 0.02,
+                        Math.min(f.getLongitude(), dest[1]) - 0.02, Math.max(f.getLongitude(), dest[1]) + 0.02);
+                if (!miss.isEmpty()) { needRouteMaps(miss, () -> prepareRoute(false), "la ruta"); return; }
                 setNav(NavPhase.ROUTING, "Calculando la ruta…");
                 refreshCityClosures(f.getLatitude(), f.getLongitude(), false); // for the next route: this one does not wait for it
                 setOriginNear(f.getLatitude(), f.getLongitude());
@@ -2467,12 +2538,15 @@ public final class NoodoeService extends Service {
                 prepared = r;
                 NavSnap s = new NavSnap();
                 s.phase = NavPhase.READY;
-                s.message = "Ruta lista: " + NavMap.formatDistance(r.route.total) + ", unos " + NavMap.minutesLeft(r.route.total, 11) + " min";
+                s.routeSeconds = r.seconds;
+                s.message = "Ruta lista: " + NavMap.formatDistance(r.route.total) + ", unos "
+                        + (r.seconds > 0 ? MainActivity.duration(r.seconds) : NavMap.minutesLeft(r.route.total, 11) + " min");
                 List<Radars.OnRoute> rl = radarsOn(r.route);
                 List<Incidents.OnRoute> il = incidentsOn(r.route);
                 s.marks = marksOf(rl, il);
                 s.message += onRouteText(rl, il);
                 s.route = r.route; s.turns = r.turns; s.dest = dest; s.gpsOk = true; s.motoConnected = connected && framedProtocol;
+                s.streetsAlong = streetsAlong(r.route);
                 s.pos = localOf(f.getLatitude(), f.getLongitude());
                 double[] ll = latLonOf(s.pos[0], s.pos[1]);
                 s.roads = roadsAt(ll[0], ll[1]);
@@ -3376,6 +3450,7 @@ public final class NoodoeService extends Service {
         refreshTraffic(false);
         refreshRadarList(false);
         final int gen = prepGen.incrementAndGet();
+        retryPrep = null;
         prepared = null;
         navSnap = new NavSnap();
         setNav(NavPhase.ROUTING, "Leyendo la ruta GPX…");
@@ -3408,11 +3483,9 @@ public final class NoodoeService extends Service {
                 if (reverse) g = g.reversed(); // the copy kept in "Rutas guardadas" stays as it came
                 double latMin = 90, latMax = -90, lonMin = 180, lonMax = -180;
                 for (int i = 0; i < g.lat.length; i++) { latMin = Math.min(latMin, g.lat[i]); latMax = Math.max(latMax, g.lat[i]); lonMin = Math.min(lonMin, g.lon[i]); lonMax = Math.max(lonMax, g.lon[i]); }
-                java.io.File segDir = new java.io.File(new java.io.File(getExternalFilesDir(null), "brouter"), "segments4");
-                List<String> missing = new java.util.ArrayList<>();
-                for (String n : segmentsFor(latMin, latMax, lonMin, lonMax)) if (!new java.io.File(segDir, n + ".rd5").isFile()) missing.add(n);
+                List<String> missing = MapStore.get(this).missingRouteMaps(latMin, latMax, lonMin, lonMax);
                 if (!missing.isEmpty()) {
-                    setNav(NavPhase.ERROR, "Para la ruta «" + title + "» me falta el mapa de rutas de esa zona (" + String.join(", ", missing) + ").");
+                    needRouteMaps(missing, () -> loadGpx(xml, fileName, keep, reverse), "la ruta «" + title + "»");
                     return;
                 }
                 if (keep) refreshCityClosures(g.lat[0], g.lon[0], false); // not for the GPX of a rehearsal (dryRun is set later)
@@ -3447,6 +3520,8 @@ public final class NoodoeService extends Service {
                                 + (reverse ? " al revés)" : ")") : "") + onRouteText(rl, il) + ".";
                 sn.marks = marksOf(rl, il);
                 sn.route = plan.result.route; sn.turns = plan.result.turns; sn.dest = liveDest; sn.motoConnected = connected && framedProtocol;
+                sn.streetsAlong = streetsAlong(plan.result.route);
+                sn.routeSeconds = plan.result.seconds;
                 sn.roads = roadsAt(g.lat[0], g.lon[0]);
                 navSnap = sn;
                 setTransferStatus(sn.message);
@@ -5625,6 +5700,14 @@ public final class NoodoeService extends Service {
     }
 
     private volatile NavRecorder navRec;
+
+    /** The service while it runs: the log of classes that may work without it (the map downloads). */
+    private static volatile NoodoeService running;
+
+    static void logStatic(String message) {
+        NoodoeService s = running;
+        if (s != null) s.log(message); else android.util.Log.i("iBDoe", message);
+    }
 
     void log(String message) {
         String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)

@@ -18,7 +18,8 @@ ssh "$H" 'set -e
 scp -q "$D/nginx-ibdoe.conf" "$H:/etc/nginx/conf.d/ibdoe.conf"
 scp -q "$D/actualizar-rutas.sh" "$H:/usr/local/bin/ibdoe-actualizar-rutas"
 scp -q "$D/ibdoe-rutas.service" "$D/ibdoe-rutas.timer" "$H:/etc/systemd/system/"
-scp -q "$D/index.html" "$H:/srv/ibdoe/index.html"
+# La portada mínima, solo en un servidor nuevo: la web de verdad la sube web/publicar.sh (va en la copia privada)
+ssh "$H" test -e /srv/ibdoe/index.html || scp -q "$D/index.html" "$H:/srv/ibdoe/index.html"
 scp -q "$D/apt-seguridad.conf" "$H:/etc/apt/apt.conf.d/52ibdoe-seguridad"
 ssh "$H" 'set -e
   chmod 755 /usr/local/bin/ibdoe-actualizar-rutas

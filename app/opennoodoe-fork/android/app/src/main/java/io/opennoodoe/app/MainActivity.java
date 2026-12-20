@@ -63,6 +63,7 @@ public final class MainActivity extends android.app.Activity {
     private static final Locale ES = new Locale("es", "ES");
 
     NoodoeService service;
+    MapsUi mapsUi;
     private boolean bound;
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -170,6 +171,7 @@ public final class MainActivity extends android.app.Activity {
         root.addView(bottomNav);
 
         obdUi = new ObdUi(this);
+        mapsUi = new MapsUi(this);
         pages[TAB_NAV] = scroll(buildNavigate());
         pages[TAB_ROUTES] = scroll(buildRoutes());
         pages[TAB_REC] = scroll(buildRecord());
@@ -178,6 +180,7 @@ public final class MainActivity extends android.app.Activity {
         radarPage = scroll(buildRadars());
         for (View p : pages) content.addView(p);
         content.addView(radarPage);
+        mapsUi.buildPage(); // Ajustes › Mapas (adds itself to the content)
         obdUi.buildCodes(); // sub-pages of the OBD2 tab (they add themselves to the content)
         obdUi.buildSummary();
         showTab(TAB_NAV);
@@ -243,15 +246,19 @@ public final class MainActivity extends android.app.Activity {
     void hidePages() {
         radarShown = false;
         radarPage.setVisibility(View.GONE);
+        if (mapsUi != null) mapsUi.hide();
         for (View p : pages) p.setVisibility(View.GONE);
     }
 
     /** This tab is the one in front (not one of its sub-pages). */
-    boolean tabIs(int which) { return tab == which && !radarShown && !obdUi.subShown(); }
+    boolean tabIs(int which) { return tab == which && !radarShown && !obdUi.subShown() && !mapsUi.shown(); }
 
     View pageOf(int which) { return pages[which]; }
 
     boolean isFull() { return full; }
+
+    /** The tab in front, or under the sub-page that is showing. */
+    int currentTab() { return tab; }
 
     /** The navigation can be shown from the OBD2 page: there is a route, and while navigating, the phone is to show it. */
     boolean mapForObd() {
@@ -297,6 +304,7 @@ public final class MainActivity extends android.app.Activity {
         if (full) { exitFull(); return true; }
         if (obdUi.subShown()) { obdUi.closeSub(); return true; }
         if (radarShown) { closeRadars(); return true; }
+        if (mapsUi.shown()) { mapsUi.close(); return true; }
         if (tab == TAB_NAV && browsing) { browsing = false; refresh(); return true; }
         if (tab != TAB_NAV) { showTab(TAB_NAV); return true; }
         return false;
@@ -323,6 +331,10 @@ public final class MainActivity extends android.app.Activity {
      */
     private void handleRehearsal(Intent it) {
         if (it == null || service == null) return;
+        if (!BuildConfig.DEBUG) { // the APK for everyone: any app on the phone can send these extras, so only the tab to open
+            openTabFrom(it);
+            return;
+        }
         String fakeBegin = it.getStringExtra("drybegin"); // "status,ms,n": the answer of the display to the n-th NAV BEGIN
         if (fakeBegin != null) {
             it.removeExtra("drybegin");
@@ -378,17 +390,47 @@ public final class MainActivity extends android.app.Activity {
             it.removeExtra("radarcheck");
             service.refreshRadarList(true);
         }
+        // adb, the maps: another server (debug builds only), check the lists, download or delete a province (a real download)
+        if (it.getStringExtra("mapsbase") != null) {
+            String b = it.getStringExtra("mapsbase");
+            it.removeExtra("mapsbase");
+            if (BuildConfig.DEBUG) { MapStore.get(this).setBase(b); MapStore.get(this).checkAsync(true); }
+        }
+        if (it.getBooleanExtra("mapscheck", false)) {
+            it.removeExtra("mapscheck");
+            MapStore.get(this).checkAsync(true);
+        }
+        if (it.getStringExtra("mapsdl") != null) {
+            String id = it.getStringExtra("mapsdl");
+            it.removeExtra("mapsdl");
+            service.log("MAPS rehearsal: download " + id + " -> " + MapStore.get(this).download(id, true));
+        }
+        if (it.getStringExtra("mapsrd5") != null) { // route maps by name, as for a route that leaves the maps ("W15_N25,W20_N25")
+            String names = it.getStringExtra("mapsrd5");
+            it.removeExtra("mapsrd5");
+            service.log("MAPS rehearsal: route maps " + names + " -> " + MapStore.get(this).downloadRouteMaps(java.util.Arrays.asList(names.split(",")), true));
+        }
+        if (it.getStringExtra("mapsdel") != null) {
+            String id = it.getStringExtra("mapsdel");
+            it.removeExtra("mapsdel");
+            final MapStore ms = MapStore.get(this);
+            new Thread(() -> service.log("MAPS rehearsal: deleted " + id + ", " + ms.delete(id) + " bytes"), "maps-delete").start();
+        }
         if (it.getBooleanExtra("dryobd", false)) {
             it.removeExtra("dryobd");
             obdUi.rehearse(it.getIntExtra("dryobdsecs", 60));
         }
-        if (it.getStringExtra("tab") != null) {
-            String t = it.getStringExtra("tab");
-            it.removeExtra("tab");
-            if ("radares".equals(t)) showRadars();
-            else if ("obd".equalsIgnoreCase(t)) showTab(TAB_OBD);
-            else for (int i = 0; i < TAB_NAMES.length; i++) if (TAB_NAMES[i].equalsIgnoreCase(t)) showTab(i);
-        }
+        openTabFrom(it);
+    }
+
+    private void openTabFrom(Intent it) {
+        if (it.getStringExtra("tab") == null) return;
+        String t = it.getStringExtra("tab");
+        it.removeExtra("tab");
+        if ("radares".equals(t)) showRadars();
+        else if ("mapas".equals(t)) mapsUi.show();
+        else if ("obd".equalsIgnoreCase(t)) showTab(TAB_OBD);
+        else for (int i = 0; i < TAB_NAMES.length; i++) if (TAB_NAMES[i].equalsIgnoreCase(t)) showTab(i);
     }
 
     private final Runnable tick = new Runnable() {
@@ -426,6 +468,7 @@ public final class MainActivity extends android.app.Activity {
     void showTab(int which) {
         tab = which;
         if (obdUi != null) obdUi.hideSubs();
+        if (mapsUi != null) mapsUi.hide();
         radarShown = false;
         radarPage.setVisibility(View.GONE);
         for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == which ? View.VISIBLE : View.GONE);
@@ -515,6 +558,7 @@ public final class MainActivity extends android.app.Activity {
         tools.addView(Ui.button(this, "Pegar", Ui.I_PASTE, Ui.SECONDARY, v -> pasteFromClipboard()), Ui.margins(Ui.weight(1), 0, 0, dp(4), 0));
         tools.addView(Ui.button(this, "Abrir ruta GPX", Ui.I_FILE, Ui.SECONDARY, v -> openGpxFile()), Ui.margins(Ui.weight(1.3f), dp(4), 0, 0, 0));
         idleBox.addView(tools);
+        idleBox.addView(mapsUi.buildZoneCard()); // "Te falta el mapa de tu zona"
 
         preparedCard = Ui.card(this);
         LinearLayout pc = Ui.listRow(this, Ui.I_ROUTES, Ui.CYAN, "Hay una ruta preparada", "", "Ver", Ui.CYAN, v -> { browsing = false; refresh(); });
@@ -549,6 +593,7 @@ public final class MainActivity extends android.app.Activity {
         routeMsg = Ui.text(this, "", 14, Ui.MUTED, false);
         routeMsg.setPadding(0, dp(4), 0, dp(10));
         routeBox.addView(routeMsg);
+        routeBox.addView(mapsUi.buildRouteCard()); // "Esta ruta sale de tus mapas" / the streets on the way
         statsCard = Ui.row(this);
         statsCard.setBackground(Ui.round(Ui.SURFACE, Ui.LINE, dp(1), dp(14)));
         statsCard.setPadding(dp(4), dp(10), dp(4), dp(10));
@@ -981,7 +1026,7 @@ public final class MainActivity extends android.app.Activity {
             String gpxName = s.gpxName();
             boolean r = n.route != null;
             fsLine(fsRemain, r ? NavMap.formatDistance(n.route.total) : null);
-            fsLine(fsTime, r ? "≈ " + duration(NavMap.minutesLeft(n.route.total, 11) * 60L) : null);
+            fsLine(fsTime, r ? "≈ " + duration(n.routeSeconds > 0 ? n.routeSeconds : NavMap.minutesLeft(n.route.total, 11) * 60L) : null);
             fsLine(fsEta, r ? n.turns.length + " giros" : null);
             fsLine(fsMode, gpxName != null ? "Ruta: " + gpxName : n.message);
             return;
@@ -1544,7 +1589,7 @@ public final class MainActivity extends android.app.Activity {
 
         p.addView(Ui.section(this, "Móvil"));
         LinearLayout c3 = Ui.card(this);
-        LinearLayout maps = Ui.listRow(this, Ui.I_MAP, Ui.CYAN, "Mapas", "…", null, 0, v -> showMapsInfo());
+        LinearLayout maps = Ui.listRow(this, Ui.I_MAP, Ui.CYAN, "Mapas", "…", null, 0, v -> mapsUi.show());
         mapsValue = (TextView) ((LinearLayout) maps.getChildAt(1)).getChildAt(1);
         c3.addView(maps);
         c3.addView(Ui.divider(this));
@@ -1556,6 +1601,10 @@ public final class MainActivity extends android.app.Activity {
         p.addView(c3);
 
         LinearLayout c4 = Ui.card(this);
+        c4.addView(Ui.listRow(this, Ui.I_FILE, Ui.CYAN, "Instrucciones de uso", "En la web de iBDoe", null, 0, v -> openWeb("instrucciones.html")));
+        c4.addView(Ui.divider(this));
+        c4.addView(Ui.listRow(this, Ui.I_INFO, Ui.CYAN, "Privacidad y condiciones", "Qué hace la app con tus datos", null, 0, v -> showLegal()));
+        c4.addView(Ui.divider(this));
         c4.addView(Ui.listRow(this, Ui.I_INFO, Ui.CYAN, "Acerca de y licencias", "iBDoe " + BuildConfig.VERSION_NAME, null, 0, v -> showAbout()));
         p.addView(c4, Ui.margins(Ui.matchWrap(), 0, dp(14), 0, 0));
         TextView foot = Ui.text(this, "Basada en OpenNoodoe (MIT) · Rutas: BRouter (MIT) · Mapas © colaboradores de OpenStreetMap (ODbL)", 11.5f, Ui.DIM, false);
@@ -1565,47 +1614,64 @@ public final class MainActivity extends android.app.Activity {
     }
 
     private void updateMapsInfo() {
-        final Context app = getApplicationContext();
-        worker.execute(() -> {
-            String s = mapsSummary(app, false);
-            runOnUiThread(() -> mapsValue.setText(s));
-        });
+        String t = mapsUi.summary();
+        if (!t.contentEquals(mapsValue.getText())) mapsValue.setText(t);
     }
 
-    /** What maps the phone has: BRouter tiles (routes) and road tiles (the streets drawn on the maps). */
-    private static String mapsSummary(Context c, boolean long_) {
-        File root = c.getExternalFilesDir(null);
-        if (root == null) return "Sin carpeta de mapas";
-        String[] rd5 = new File(root, "brouter/segments4").list((d, n) -> n.endsWith(".rd5"));
-        String[] tiles = new File(root, "roads").list((d, n) -> n.endsWith(".rds") || n.endsWith(".bin") || n.startsWith("r"));
-        int nr = rd5 == null ? 0 : rd5.length, nt = tiles == null ? 0 : tiles.length;
-        if (!long_) return nr == 0 ? "Sin mapa de rutas" : "Rutas: " + nr + (nr == 1 ? " zona" : " zonas") + " · calles: " + String.format(ES, "%,d", nt) + " losetas";
-        StringBuilder b = new StringBuilder("Mapas de rutas (BRouter, zonas de 5 × 5 grados):\n");
-        if (rd5 != null) { java.util.Arrays.sort(rd5); for (String n : rd5) b.append("  · ").append(n.replace(".rd5", "")).append('\n'); }
-        b.append("\nCalles para dibujar los mapas: ").append(String.format(ES, "%,d", nt)).append(" losetas (provincias de Granada y Teruel).\n\n")
-                .append("Más adelante: descargar mapas por provincia, comunidad o país desde un servidor propio.\n\n")
-                .append("Datos © colaboradores de OpenStreetMap (ODbL).");
-        return b.toString();
+    /** The web of iBDoe: instructions, privacy policy, terms of use and licences. */
+    static final String WEB = "https://ibdoe.ibarra.eu/";
+
+    void openWeb(String page) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(WEB + page)));
+        } catch (android.content.ActivityNotFoundException none) {
+            Toast.makeText(this, "No hay navegador para abrir " + WEB + page, Toast.LENGTH_LONG).show();
+        }
     }
 
-    private void showMapsInfo() {
-        final Context app = getApplicationContext();
-        worker.execute(() -> {
-            String s = mapsSummary(app, true);
-            runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Mapas en el móvil").setMessage(s).setPositiveButton("Vale", null).show());
-        });
+    private void showLegal() {
+        String text = "iBDoe no tiene cuentas, ni publicidad, ni analítica. Lo que sabe de ti (dónde estás, tus rutas, los datos de tu moto) "
+                + "se queda en el móvil, y solo sale si tú lo compartes.\n\n"
+                + "Para funcionar descarga mapas (de ibdoe.ibarra.eu y, de respaldo, de brouter.de), las listas de radares e incidencias "
+                + "de la DGT y, cerca de Granada, sus cortes de tráfico; y busca las direcciones que escribes en el buscador del móvil "
+                + "(Google) o en Nominatim (OpenStreetMap). El detalle, en la política de privacidad.\n\n"
+                + "Es una ayuda a la navegación en pruebas, gratis y sin garantía: las señales y las normas de tráfico mandan siempre.";
+        new AlertDialog.Builder(this).setTitle("Privacidad y condiciones")
+                .setMessage(text)
+                .setPositiveButton("Política de privacidad", (d, w) -> openWeb("privacidad.html"))
+                .setNeutralButton("Condiciones de uso", (d, w) -> openWeb("condiciones.html"))
+                .setNegativeButton("Cerrar", null).show();
     }
 
     private void showAbout() {
-        String text = "iBDoe " + BuildConfig.VERSION_NAME + "\n\nNavegación para la pantalla Noodoe de la Kymco AK550, con el firmware original de la pantalla.\n\n"
-                + "Licencias:\n"
-                + "· Basada en OpenNoodoe © SerialSniffyHeck3r, licencia MIT.\n"
-                + "· Motor de rutas BRouter 1.7.10, licencia MIT.\n"
-                + "· Mapas y calles © colaboradores de OpenStreetMap, licencia ODbL (openstreetmap.org/copyright).\n"
-                + "· Búsqueda de direcciones: geocodificador de Android y Nominatim de OpenStreetMap.\n\n"
-                + "Kymco y Noodoe son marcas de sus dueños. iBDoe no es una app oficial ni está respaldada por ellos.";
-        new AlertDialog.Builder(this).setTitle("Acerca de iBDoe").setMessage(text).setPositiveButton("Cerrar", null).show();
+        String text = "iBDoe " + BuildConfig.VERSION_NAME + "\n\nNavegación para la pantalla Noodoe de las motos Kymco, con el firmware de serie de la pantalla. "
+                + "Gratis y de código abierto: github.com/Wajalot/iBDoe\n\n"
+                + "Kymco y Noodoe son marcas de sus dueños. iBDoe no es una app oficial ni está respaldada por ellos.\n\n"
+                + "Datos:\n"
+                + "· Mapas, calles, rutas y límites © colaboradores de OpenStreetMap, licencia ODbL 1.0 (openstreetmap.org/copyright).\n"
+                + "· Radares e incidencias: DGT, Punto de Acceso Nacional (nap.dgt.es).\n"
+                + "· Cortes de Granada: movilidadgranada.com (Ayuntamiento de Granada).\n"
+                + "· Búsqueda: geocodificador de Android y Nominatim (© OpenStreetMap, ODbL).\n\n"
+                + "Software (licencia MIT):\n"
+                + "· iBDoe: Copyright (c) 2026 Wajalot (iBDoe)\n"
+                + "· OpenNoodoe: Copyright (c) 2026 Veritas Studio / SerialSniffyHeck3r\n"
+                + "· BRouter 1.7.10: Copyright (c) 2019 BRouter contributors\n\n"
+                + MIT_TEXT;
+        new AlertDialog.Builder(this).setTitle("Acerca de iBDoe").setMessage(text)
+                .setNeutralButton("Licencias en la web", (d, w) -> openWeb("licencias.html"))
+                .setPositiveButton("Cerrar", null).show();
     }
+
+    /** The permission notice of the MIT licence, which has to go with every copy of iBDoe, OpenNoodoe and BRouter. */
+    private static final String MIT_TEXT = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated "
+            + "documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, "
+            + "copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is "
+            + "furnished to do so, subject to the following conditions:\n\n"
+            + "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\n"
+            + "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF "
+            + "MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR "
+            + "ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH "
+            + "THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
     // ================================================================ Radares y tráfico (3-dic)
 
@@ -1741,6 +1807,9 @@ public final class MainActivity extends android.app.Activity {
         if (browsing && hasRoute) preparedText.setText(s.gpxName() != null ? "Ruta preparada: " + s.gpxName() : "Hay una ruta preparada");
 
         if (showRoute) refreshRoute(s, n);
+        mapsUi.refreshZone(tabIs(TAB_NAV) && !showNav && !showRoute);
+        mapsUi.refresh();
+        if (tabIs(TAB_SETTINGS)) updateMapsInfo();
         if (showNav) refreshNav(n);
         if (n.phase == NoodoeService.NavPhase.READY && s.gpxStoreFile() != null && !s.isGpxReversed() && !s.gpxStoreFile().equals(lastRecentGpx)) {
             lastRecentGpx = s.gpxStoreFile();
@@ -1875,16 +1944,18 @@ public final class MainActivity extends android.app.Activity {
         String gpx = s.gpxName();
         boolean ready = n.phase == NoodoeService.NavPhase.READY;
         boolean error = n.phase == NoodoeService.NavPhase.ERROR;
-        routeTitle.setText(ready ? "Ruta lista" : error ? "No se pudo preparar" : "Preparando la ruta…");
+        boolean needsMaps = error && n.missingMaps != null && !n.missingMaps.isEmpty(); // the card of MapsUi says it and offers them
+        routeTitle.setText(ready ? "Ruta lista" : needsMaps ? "Falta un mapa" : error ? "No se pudo preparar" : "Preparando la ruta…");
         double[] d = n.dest != null ? n.dest : currentDestination();
         String name = gpx != null ? gpx : d == null ? "" : destName(d);
         routeSub.setText(gpx != null ? "Ruta GPX: " + gpx : name != null && !name.isEmpty() ? name : d != null ? String.format(Locale.US, "%.5f, %.5f", d[0], d[1]) : "");
         routeMsg.setText(n.message == null ? "" : n.message);
+        routeMsg.setVisibility(needsMaps ? View.GONE : View.VISIBLE);
         routeMsg.setTextColor(error ? Ui.RED : ready ? Ui.MUTED : Ui.AMBER);
         statsCard.setVisibility(ready && n.route != null ? View.VISIBLE : View.GONE);
         if (ready && n.route != null) {
             statDist.setText(NavMap.formatDistance(n.route.total));
-            statTime.setText("≈ " + duration(NavMap.minutesLeft(n.route.total, 11) * 60L));
+            statTime.setText("≈ " + duration(n.routeSeconds > 0 ? n.routeSeconds : NavMap.minutesLeft(n.route.total, 11) * 60L));
             statTurns.setText(String.valueOf(n.turns.length));
         }
         highwayCard.setVisibility(gpx == null ? View.VISIBLE : View.GONE);
@@ -1894,6 +1965,7 @@ public final class MainActivity extends android.app.Activity {
         sendButton.setEnabled(ready);
         phoneButton.setEnabled(ready);
         phoneButton.setAlpha(ready ? 1f : 0.5f);
+        mapsUi.refreshRoute(n);
     }
 
     private void refreshNav(NoodoeService.NavSnap n) {
@@ -1962,7 +2034,7 @@ public final class MainActivity extends android.app.Activity {
         return km < 10 ? String.format(ES, "%.1f km", km) : String.format(ES, "%.0f km", km);
     }
 
-    private static String duration(long seconds) {
+    static String duration(long seconds) {
         long m = Math.round(seconds / 60.0);
         return m < 60 ? m + " min" : String.format(Locale.US, "%d h %02d min", m / 60, m % 60);
     }

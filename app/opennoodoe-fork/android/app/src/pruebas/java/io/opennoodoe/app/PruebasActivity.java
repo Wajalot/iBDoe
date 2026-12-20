@@ -36,7 +36,7 @@ import java.util.List;
  * Rehearsal by adb (nothing goes to Bluetooth): --ez dryrun true [--ei parts 7] (1 strips, 2 city, 4 fast); --ez selfcheck true builds the pictures.
  */
 public final class PruebasActivity extends Activity implements NoodoeService.Listener {
-    private static final String IBDOE_PACKAGE = "io.opennoodoe.app.dev";
+    private static final String IBDOE_PACKAGE = "eu.ibarra.ibdoe";
     private static final int REQUEST_PERMISSIONS = 7;
 
     private final Handler ui = new Handler(Looper.getMainLooper());

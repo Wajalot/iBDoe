@@ -48,6 +48,12 @@ final class PlaceSearch {
 
     /** The area around the last position the phone knows (any provider), or null without one or without the permission. */
     static double[] boxNearRider(Context ctx) {
+        android.location.Location best = lastKnown(ctx);
+        return best == null ? null : boxAround(best.getLatitude(), best.getLongitude());
+    }
+
+    /** The newest position the phone knows (any provider), without asking for a new one; null without it or without the permission. */
+    static android.location.Location lastKnown(Context ctx) {
         try {
             android.location.LocationManager lm = (android.location.LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
             android.location.Location best = null;
@@ -55,12 +61,12 @@ final class PlaceSearch {
                 android.location.Location l = lm.getLastKnownLocation(prov);
                 if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
             }
-            return best == null ? null : boxAround(best.getLatitude(), best.getLongitude());
+            return best;
         } catch (RuntimeException e) { // SecurityException without the permission
             return null;
         }
     }
-    private static final String USER_AGENT = "iBDoe/0.10 (Android; navegacion para moto, uso personal)";
+    private static final String USER_AGENT = "iBDoe/1.0 (Android navigation app)"; // the same generic name as every other request
     private static long lastOsm;
 
     /** What the rider typed: Google around the rider, Google anywhere, then OpenStreetMap. */

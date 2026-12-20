@@ -158,10 +158,16 @@ final class PhoneMap {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setTextAlign(Paint.Align.CENTER);
         p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        java.util.List<float[]> drawn = new java.util.ArrayList<>();
         for (double[] m : marks) {
             float[] q = v.toPx(m[0], m[1]);
             float x = q[0], y = q[1];
             if (x < -30 || x > v.w + 30 || y < -30 || y > v.h + 30) continue;
+            // a sign on top of another is not read: with a long route seen whole they pile up (20-dic). Zoomed in, all of them show.
+            boolean over = false;
+            for (float[] d : drawn) if (Math.abs(d[0] - x) < 30 && Math.abs(d[1] - y) < 30) { over = true; break; }
+            if (over) continue;
+            drawn.add(new float[]{x, y});
             int kind = (int) m[2], limit = (int) m[3];
             if (kind == NoodoeService.MARK_INCIDENT) {
                 Path t = new Path();

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (rehearsals): the same as the one in src/main, plus http to the PC from the emulator (10.0.2.2), for a test map
+     server ("mapsbase"). The APK for other riders uses the one in src/main. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">movilidadgranada.com</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

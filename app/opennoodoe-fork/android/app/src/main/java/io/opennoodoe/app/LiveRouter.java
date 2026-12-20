@@ -26,6 +26,8 @@ final class LiveRouter {
         NavMap.Route route;
         int[][] turns;
         int metres;
+        /** BRouter's estimate of how long it takes, in seconds (0 = unknown): its profile knows road types and speed limits. */
+        int seconds;
         long ms;
         String error;
         /** What routeAhead had to do about a route that started backwards (for the log), or null. */
@@ -175,6 +177,7 @@ final class LiveRouter {
             if (track == null) { r.error = "BRouter: no track"; return r; }
             String gpx = new FormatGpx(rc).format(track);
             r.metres = track.distance;
+            r.seconds = track.getTotalSeconds();
             r.route = NavMap.Route.parseAt(gpx, originLat, originLon);
             int[][] turns = turnsOf(gpx, r.route);
             Ways ways = waysOf(track.aggregateMessages(), r.route, spain);
