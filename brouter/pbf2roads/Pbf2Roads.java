@@ -11,7 +11,8 @@ import java.util.*;
 
 /**
  * OSM PBF (Geofabrik) -> road tiles for the app (RDS2 format, one file per 0.05 x 0.05 degree tile).
- * Usage: java -Xmx6g -cp osmosis-osm-binary.jar:protobuf-java.jar:. Pbf2Roads input.pbf outDir latMin latMax lonMin lonMax
+ * Usage: java -Xmx18g -cp brouter-1.7.10-all.jar:. Pbf2Roads input.pbf outDir latMin latMax lonMin lonMax
+ * (BRouter's jar carries the PBF reader. All of Spain: 2.9 million ways, 53 s, fits in 18 GB.)
  * Data (c) OpenStreetMap contributors, ODbL.
  * Per way: u8 class (0 major, 1 secondary/tertiary, 2 residential, 3 service/pedestrian), u16 points, i32 lat*1e6, i32 lon*1e6 of the first,
  * (i16 dlat, i16 dlon) for the others, u8 name length + UTF-8 name. A way crossing tiles is cut at the tile borders.

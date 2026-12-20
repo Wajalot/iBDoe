@@ -208,7 +208,7 @@ public final class NavMapTest {
     }
 
     private static String read(String name) throws java.io.IOException {
-        return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/main/res/raw/" + name)), java.nio.charset.StandardCharsets.UTF_8);
+        return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/debug/res/raw/" + name)), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     @Test public void simScenarioLeavesTheRouteAndTheNewRouteStartsWhereItEnds() throws Exception {

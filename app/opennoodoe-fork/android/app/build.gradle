@@ -73,6 +73,15 @@ android {
     buildTypes {
         debug {
         }
+        // The APK for other riders (20-dic, the Telegram group): like debug (signed with the debug key of this PC, so it installs over
+        // the developer's), but not debuggable and without the test files of the rehearsals, which are in src/debug only (test routes and
+        // pre-rendered maps of his area).
+        grupo {
+            initWith debug
+            debuggable false
+            matchingFallbacks = ["debug"]
+            versionNameSuffix "-grupo"
+        }
         release {
             if (!releaseSigning.isEmpty()) {
                 signingConfig signingConfigs.release

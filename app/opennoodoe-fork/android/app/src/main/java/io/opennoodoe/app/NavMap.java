@@ -1257,53 +1257,70 @@ final class NavMap {
     /** Colours of the pages: night blue of the cards, muted text, the route ahead in red, done in grey. */
     static final int CARD = 0xFF0B1220, CARD_TEXT_MUTED = 0xFF9FB3CC, ROUTE_AHEAD = 0xFFE8452C, ROUTE_DONE = 0xFF9AA3AE, PAPER = 0xFFF3EFE6;
 
-    /** Height of the dark band of a street strip (the rest of the strip picture is transparent, so the centre shows through). */
-    static final int STRIP_BAND = 48;
-
     /**
-     * A thin street strip for page 1: a dark band at the far edge of the strip picture (top = the top strip, @11, band at its top; the
-     * bottom strip, @9, band at its bottom) and transparent elsewhere: the display draws the strips over the centre picture (8-dic).
-     * The street big, `small` under it (or nothing), and a speed-limit sign on the right when limit > 0.
+     * A street strip for page 1 (top = the top strip, @11, 265×92; else the bottom one, @9, 251×77): the street big, `small` under it
+     * (or nothing), and a speed-limit sign on the right when limit > 0. The strips are drawn next to the 265 centre, not over it (seen
+     * on 10-dic), so the whole strip is used. 20-dic, after a ride: the letters of the thin strips (21 and 13 px in a 48 px band)
+     * were too small; now condensed bold, 36/24 px at the top and 31/23 at the bottom, each line centred in the width the round screen
+     * leaves at its height.
      */
     static Bitmap renderStrip(int width, int height, String street, String small, int limit, boolean top) {
         Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int band = Math.min(height, STRIP_BAND);
-        float y0 = top ? 0 : height - band;
         p.setColor(CARD);
-        c.drawRoundRect(new android.graphics.RectF(0, y0, width, y0 + band), 12, 12, p);
-        float right = width - 10;
+        c.drawRoundRect(new android.graphics.RectF(0, 0, width, height), 14, 14, p);
+        // where the strip is on the 480 round screen: right above or below the 265 centre, centred
+        float screenX0 = (480 - width) / 2f, screenY0 = top ? 240 - 132.5f - height : 240 + 132.5f;
+        float left = 8, right = width - 8;
         if (limit > 0) { // the round sign: white, red ring, the number
-            float r = 16, cx = width - 10 - r, cy = y0 + band / 2f;
+            float r = 25, cx = width - 8 - r, cy = height / 2f;
             p.setColor(Color.WHITE);
             c.drawCircle(cx, cy, r, p);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(4);
+            p.setStrokeWidth(5.5f);
             p.setColor(0xFFE53935);
-            c.drawCircle(cx, cy, r - 2, p);
+            c.drawCircle(cx, cy, r - 2.75f, p);
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xFF111111);
-            p.setFakeBoldText(true);
+            p.setTypeface(Ui.CONDENSED);
             p.setTextAlign(Paint.Align.CENTER);
-            p.setTextSize(limit >= 100 ? 12 : 15);
+            p.setTextSize(limit >= 100 ? 21 : 25);
             c.drawText(String.valueOf(limit), cx, cy + p.getTextSize() * 0.36f, p);
-            right = cx - r - 8;
+            right = cx - r - 6;
         }
         if ((street == null || street.isEmpty()) && small != null && !small.isEmpty()) { street = small; small = null; } // no street: the small line goes up
         boolean two = small != null && !small.isEmpty();
-        p.setTextAlign(Paint.Align.LEFT);
-        p.setFakeBoldText(true);
-        p.setColor(Color.WHITE);
         String main = street == null || street.isEmpty() ? "—" : street;
-        main = fit(p, main, 21, 16, right - 12);
-        c.drawText(main, 12, two ? y0 + 23 : y0 + band / 2f + p.getTextSize() * 0.36f, p);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTypeface(Ui.CONDENSED);
+        p.setColor(Color.WHITE);
+        float mainSize = top ? (two ? 36 : 40) : (two ? 31 : 34);
+        float mainBase = two ? (top ? 44 : 35) : height / 2f + mainSize * 0.36f;
+        drawStripLine(c, p, main, mainSize, mainSize - 10, mainBase, left, right, screenX0, screenY0);
         if (two) {
-            p.setFakeBoldText(false);
-            p.setColor(CARD_TEXT_MUTED);
-            c.drawText(fit(p, small, 13, 11, right - 12), 12, y0 + 40, p);
+            p.setTypeface(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL));
+            p.setColor(0xFFC9D6E8);
+            drawStripLine(c, p, small, top ? 24 : 23, 18, top ? 78 : 64, left, right, screenX0, screenY0);
         }
         return bmp;
+    }
+
+    /**
+     * One line of a strip, centred in what the round screen (radius 240 around 240,240) leaves visible of [left, right] from the top of
+     * its capitals to its baseline; shrunk down to minSize to fit, then cut with "…".
+     */
+    private static void drawStripLine(Canvas c, Paint p, String text, float size, float minSize, float baseline, float left, float right,
+                                      float screenX0, float screenY0) {
+        float capTop = baseline - size * 0.74f;
+        float l = left, r = right;
+        for (float y : new float[]{capTop, baseline}) {
+            float dy = screenY0 + y - 240, half = (float) Math.sqrt(Math.max(0, 236f * 236f - dy * dy)); // 4 px off the edge of the glass
+            l = Math.max(l, 240 - half - screenX0);
+            r = Math.min(r, 240 + half - screenX0);
+        }
+        String t = fit(p, text, size, minSize, r - l);
+        c.drawText(t, (l + r) / 2f, baseline, p);
     }
 
     /**

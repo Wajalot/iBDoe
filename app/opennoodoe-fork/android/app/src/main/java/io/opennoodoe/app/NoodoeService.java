@@ -620,8 +620,7 @@ public final class NoodoeService extends Service {
             if (!navExperimentAllowed("map")) return;
             ContentGenerator.GeneratedFile map;
             try {
-                android.graphics.Bitmap source = android.graphics.BitmapFactory.decodeResource(
-                        getResources(), R.raw.map_test_480);
+                android.graphics.Bitmap source = rehearsalBitmap("map_test_480");
                 if (source == null) {
                     setTransferStatus("Navegación: no se pudo leer la imagen de prueba");
                     return;
@@ -782,8 +781,7 @@ public final class NoodoeService extends Service {
             if (!navExperimentAllowed("map variants")) return;
             ContentGenerator.GeneratedFile map;
             try {
-                android.graphics.Bitmap source = android.graphics.BitmapFactory.decodeResource(
-                        getResources(), R.raw.map_test_480);
+                android.graphics.Bitmap source = rehearsalBitmap("map_test_480");
                 if (source == null) {
                     setTransferStatus("Navegación: no se pudo leer la imagen de prueba");
                     return;
@@ -1854,13 +1852,13 @@ public final class NoodoeService extends Service {
                 log("SIM start " + BuildConfig.VERSION_NAME + (banner ? " layout=B bottom banner" : " layout=A top box"));
                 // lite22 scenario: the route (sim2_route), the wrong street the rider takes (sim2_dev) and the recalculated route (sim2_re)
                 final NavMap.Route baseFull, devPath, reRoute;
-                try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_route)) {
+                try (java.io.InputStream in = openRehearsalRaw("sim2_route")) {
                     baseFull = NavMap.Route.parse(new String(readAll(in), StandardCharsets.UTF_8));
                 }
-                try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_dev)) {
+                try (java.io.InputStream in = openRehearsalRaw("sim2_dev")) {
                     devPath = NavMap.Route.parseAt(new String(readAll(in), StandardCharsets.UTF_8), baseFull.lat0, baseFull.lon0);
                 }
-                try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_re)) {
+                try (java.io.InputStream in = openRehearsalRaw("sim2_re")) {
                     reRoute = NavMap.Route.parseAt(new String(readAll(in), StandardCharsets.UTF_8), baseFull.lat0, baseFull.lon0);
                 }
                 final NavMap.Route route0 = baseFull.slice(SimScenario.START, baseFull.total);
@@ -3487,10 +3485,10 @@ public final class NoodoeService extends Service {
                 int mode = gp == null ? NAV_DEST : NAV_GPX;
                 if (rehearsal) {
                     NavMap.Route baseFull, devPath;
-                    try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_route)) {
+                    try (java.io.InputStream in = openRehearsalRaw("sim2_route")) {
                         baseFull = NavMap.Route.parseAt(new String(readAll(in), StandardCharsets.UTF_8), ORIGIN_LAT, ORIGIN_LON);
                     }
-                    try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_dev)) {
+                    try (java.io.InputStream in = openRehearsalRaw("sim2_dev")) {
                         devPath = NavMap.Route.parseAt(new String(readAll(in), StandardCharsets.UTF_8), ORIGIN_LAT, ORIGIN_LON);
                     }
                     rider = new SimRider(baseFull.slice(SimScenario.START, SimScenario.DEV_AT).concat(devPath));
@@ -4411,7 +4409,7 @@ public final class NoodoeService extends Service {
         new Thread(() -> {
             try {
                 String xml;
-                try (java.io.InputStream in = getResources().openRawResource(R.raw.sim2_route)) { xml = new String(readAll(in), StandardCharsets.UTF_8); }
+                try (java.io.InputStream in = openRehearsalRaw("sim2_route")) { xml = new String(readAll(in), StandardCharsets.UTF_8); }
                 GpxRoute plain = GpxRoute.parse(xml);
                 double[] a = plain.pointAt(700), b = plain.pointAt(1150);
                 String extra = String.format(Locale.US, "<wpt lat=\"%.6f\" lon=\"%.6f\"><name>Mirador del ensayo (900m)</name></wpt>"
@@ -4515,6 +4513,21 @@ public final class NoodoeService extends Service {
 
     void sleepSim(long millis) {
         sleep(dryRun ? 20 : millis);
+    }
+
+    /**
+     * A test file of the rehearsals (routes and maps of the test area): only in the debug builds (src/debug/res/raw), never in the APK
+     * for other riders (20-dic).
+     */
+    private InputStream openRehearsalRaw(String name) throws IOException {
+        int id = getResources().getIdentifier(name, "raw", getPackageName());
+        if (id == 0) throw new IOException("esta versión no lleva los ficheros de los ensayos (" + name + ")");
+        return getResources().openRawResource(id);
+    }
+
+    private android.graphics.Bitmap rehearsalBitmap(String name) {
+        int id = getResources().getIdentifier(name, "raw", getPackageName());
+        return id == 0 ? null : android.graphics.BitmapFactory.decodeResource(getResources(), id);
     }
 
     static byte[] readAll(java.io.InputStream in) throws java.io.IOException {

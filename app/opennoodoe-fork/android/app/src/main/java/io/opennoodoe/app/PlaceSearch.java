@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
 /**
  * Finds places by name or address. First the geocoder of Android (Google's service through the system: a public API made for apps),
  * then OpenStreetMap's Nominatim as a fallback (public service: at most one request per second, identified app, no search-as-you-type,
- * results (c) OpenStreetMap contributors, ODbL). Results prefer the province of Granada. Network: call it off the main thread.
+ * results (c) OpenStreetMap contributors, ODbL). Results prefer the area around the rider (the last position the phone knows; it was the
+ * province of Granada until 20-dic, when the app went to riders elsewhere). Network: call it off the main thread.
  */
 final class PlaceSearch {
     private PlaceSearch() {}
@@ -37,35 +38,58 @@ final class PlaceSearch {
         }
     }
 
-    /** Province of Granada: south, west, north, east. */
-    static final double[] BOX = {36.65, -4.45, 38.05, -2.15};
+    /** Half the size of the area preferred around the rider: about 130 × 130 km, a province. */
+    static final double BOX_DLAT = 0.6, BOX_DLON = 0.75;
+
+    /** The area around a position: south, west, north, east. */
+    static double[] boxAround(double lat, double lon) {
+        return new double[]{lat - BOX_DLAT, lon - BOX_DLON, lat + BOX_DLAT, lon + BOX_DLON};
+    }
+
+    /** The area around the last position the phone knows (any provider), or null without one or without the permission. */
+    static double[] boxNearRider(Context ctx) {
+        try {
+            android.location.LocationManager lm = (android.location.LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+            android.location.Location best = null;
+            for (String prov : lm.getProviders(false)) {
+                android.location.Location l = lm.getLastKnownLocation(prov);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            }
+            return best == null ? null : boxAround(best.getLatitude(), best.getLongitude());
+        } catch (RuntimeException e) { // SecurityException without the permission
+            return null;
+        }
+    }
     private static final String USER_AGENT = "iBDoe/0.10 (Android; navegacion para moto, uso personal)";
     private static long lastOsm;
 
-    /** What the rider typed: Google in the province, Google anywhere, then OpenStreetMap. */
+    /** What the rider typed: Google around the rider, Google anywhere, then OpenStreetMap. */
     static List<Place> search(Context ctx, String query, int max) {
-        List<Place> out = google(ctx, query, max, true);
-        if (out.isEmpty()) out = google(ctx, query, max, false);
-        if (out.isEmpty()) out = osm(query, max);
+        double[] box = boxNearRider(ctx);
+        List<Place> out = box != null ? google(ctx, query, max, box) : new ArrayList<>();
+        if (out.isEmpty()) out = google(ctx, query, max, null);
+        if (out.isEmpty()) out = osm(query, max, box);
         return out;
     }
 
     /** The text of a business link ("name, address"): each simplified form with Google first, then with OpenStreetMap. */
     static List<Place> searchAddress(Context ctx, String placeText, int max) {
         List<String> queries = Destination.addressQueries(placeText);
+        double[] box = boxNearRider(ctx);
         for (String q : queries) {
-            List<Place> r = google(ctx, q, max, true);
+            List<Place> r = google(ctx, q, max, box);
             if (!r.isEmpty()) return r;
         }
         for (String q : queries) {
-            List<Place> r = osm(q, max);
+            List<Place> r = osm(q, max, box);
             if (!r.isEmpty()) return r;
         }
         return new ArrayList<>();
     }
 
     @SuppressWarnings("deprecation")
-    static List<Place> google(Context ctx, String query, int max, boolean inProvince) {
+    /** box: south, west, north, east to prefer, or null for anywhere. */
+    static List<Place> google(Context ctx, String query, int max, double[] box) {
         List<Place> out = new ArrayList<>();
         if (!Geocoder.isPresent()) return out;
         Geocoder g = new Geocoder(ctx, new Locale("es", "ES"));
@@ -78,12 +102,12 @@ final class PlaceSearch {
                     @Override public void onGeocode(List<Address> addresses) { got.add(addresses); done.countDown(); }
                     @Override public void onError(String message) { done.countDown(); }
                 };
-                if (inProvince) g.getFromLocationName(query, max, BOX[0], BOX[1], BOX[2], BOX[3], l);
+                if (box != null) g.getFromLocationName(query, max, box[0], box[1], box[2], box[3], l);
                 else g.getFromLocationName(query, max, l);
                 done.await(12, TimeUnit.SECONDS);
                 if (!got.isEmpty()) list = got.get(0);
             } else {
-                list = inProvince ? g.getFromLocationName(query, max, BOX[0], BOX[1], BOX[2], BOX[3]) : g.getFromLocationName(query, max);
+                list = box != null ? g.getFromLocationName(query, max, box[0], box[1], box[2], box[3]) : g.getFromLocationName(query, max);
             }
         } catch (Exception e) {
             return out;
@@ -125,7 +149,7 @@ final class PlaceSearch {
         return out;
     }
 
-    static List<Place> osm(String query, int max) {
+    static List<Place> osm(String query, int max, double[] box) {
         List<Place> out = new ArrayList<>();
         try {
             synchronized (PlaceSearch.class) { // Nominatim: at most one request per second
@@ -134,7 +158,7 @@ final class PlaceSearch {
                 lastOsm = System.currentTimeMillis();
             }
             String url = "https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=es&accept-language=es&limit=" + max
-                    + String.format(Locale.US, "&viewbox=%.2f,%.2f,%.2f,%.2f", BOX[1], BOX[2], BOX[3], BOX[0])
+                    + (box == null ? "" : String.format(Locale.US, "&viewbox=%.2f,%.2f,%.2f,%.2f", box[1], box[2], box[3], box[0]))
                     + "&q=" + URLEncoder.encode(query, "UTF-8");
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(8000);

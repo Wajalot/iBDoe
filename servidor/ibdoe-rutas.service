@@ -1,0 +1,10 @@
+[Unit]
+Description=iBDoe: renovar los mapas de rutas de BRouter (brouter.de)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ibdoe-actualizar-rutas
+Nice=10
+IOSchedulingClass=idle

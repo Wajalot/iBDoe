@@ -26,6 +26,9 @@ brouter/osm/*.json
 brouter/osm/*.pbf
 brouter/osm/roads-tiles/
 brouter/osm/roads-tiles-teruel/
+brouter/osm/espana/
+brouter/osm/roads-tiles-es/
+brouter/osm/provincias/
 brouter/pbf2roads/*.class
 # Repositorio privado aparte (.git-privado, ./privado.sh): notas, documentación interna y recursos de prueba con rutas personales
 .git-privado/
@@ -38,10 +41,8 @@ analisis/build-debug.log
 analisis/historial-ibdoe-*.bundle
 brouter/genesc.py
 brouter/rutas/
-app/opennoodoe-fork/android/app/src/main/res/raw/route_test.gpx
-app/opennoodoe-fork/android/app/src/main/res/raw/sim2_*.gpx
-app/opennoodoe-fork/android/app/src/main/res/raw/nav_frame_*.jpg
-app/opennoodoe-fork/android/app/src/main/res/raw/map_test_480.png
+# Ficheros de los ensayos (rutas y mapas de prueba): solo en la versión debug, nunca en el APK del grupo
+app/opennoodoe-fork/android/app/src/debug/res/raw/
 app/opennoodoe-fork/android/app/src/test/resources/route_pc.gpx
 sim.log
 brouter/radares/dgt/

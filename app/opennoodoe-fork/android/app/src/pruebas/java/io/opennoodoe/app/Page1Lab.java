@@ -153,7 +153,7 @@ final class Page1Lab {
 
     private void load() throws java.io.IOException {
         if (route != null) return;
-        try (java.io.InputStream in = svc.getResources().openRawResource(R.raw.route_test)) {
+        try (java.io.InputStream in = svc.getResources().openRawResource(svc.getResources().getIdentifier("route_test", "raw", svc.getPackageName()))) {
             route = NavMap.Route.parse(new String(NoodoeService.readAll(in), StandardCharsets.UTF_8));
         }
         try (java.io.InputStream in = svc.getResources().openRawResource(R.raw.roads_granada)) {
