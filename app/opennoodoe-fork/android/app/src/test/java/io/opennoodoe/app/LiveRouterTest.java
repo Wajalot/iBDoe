@@ -176,10 +176,32 @@ public class LiveRouterTest {
 
     @Test public void theProfilesKeepTheLanesInTheMessages() throws Exception {
         // BRouter drops from the messages the tags a profile does not name: without this line there would be no lanes to read
-        for (String f : new String[]{"bro_moto.brf", "bro_moto_nohw.brf"}) {
-            String brf = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/main/res/raw/" + f)), "UTF-8");
-            assertTrue(f, brf.contains("assign ibdoe_lanes = lanes="));
-        }
+        String brf = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/main/res/raw/bro_moto.brf")), "UTF-8");
+        assertTrue(brf.contains("assign ibdoe_lanes = lanes="));
+        assertTrue(brf.contains("assign ibdoe_toll = toll=yes"));
+    }
+
+    @Test public void motorwaysAndTollsAreTwoOptionsOfTheSameProfile() throws Exception {
+        assertNull(LiveRouter.profileOptions(false, false));
+        assertEquals(java.util.Collections.singletonMap("avoid_motorways", "1"), LiveRouter.profileOptions(true, false));
+        assertEquals(java.util.Collections.singletonMap("avoid_toll", "1"), LiveRouter.profileOptions(false, true));
+        assertEquals(2, LiveRouter.profileOptions(true, true).size());
+        // the profile has both as options (%name%), off unless asked for
+        String brf = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("src/main/res/raw/bro_moto.brf")), "UTF-8");
+        assertTrue(brf.matches("(?s).*assign avoid_toll += false +# %avoid_toll%.*"));
+        assertTrue(brf.matches("(?s).*assign avoid_motorways += false +# %avoid_motorways%.*"));
+    }
+
+    @Test public void theWaysOfARouteSayHowMuchIsTollAndMotorway() {
+        NavMap.Route r = routeOf(new double[][]{{0, 0}, {0, 100}, {0, 300}, {0, 700}, {0, 800}});
+        java.util.List<String> msgs = java.util.Arrays.asList(
+                row(0, 100, "highway=primary"),
+                row(0, 300, "highway=motorway_link"),
+                row(0, 700, "highway=motorway toll=yes"),
+                row(0, 800, "highway=motorway"));
+        LiveRouter.Ways w = LiveRouter.waysOf(msgs, r);
+        assertEquals(400, w.tollMetres, 0.5);
+        assertEquals(700, w.motorwayMetres, 0.5);
     }
 
     @Test public void aRoundaboutBRouterFoldedIsGivenBackWithItsExit() {

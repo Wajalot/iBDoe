@@ -85,7 +85,7 @@ public final class MainActivity extends android.app.Activity {
     private LinearLayout idleBox, routeBox, navBox, favGrid, recentsBox, preparedCard, statsCard, highwayCard;
     private EditText destInput;
     private TextView preparedText, routeTitle, routeSub, routeMsg, statDist, statTime, statTurns;
-    private Switch highwaySwitch, mapSwitch;
+    private Switch highwaySwitch, tollSwitch, mapSwitch;
     private Button saveFavButton, sendButton, reverseButton;
     private TextView navTop, turnDist, turnText, turnStreet, namedLine, remainingV, timeV, arrivalV, arrivedText;
     private ImageView turnIcon;
@@ -114,7 +114,7 @@ public final class MainActivity extends android.app.Activity {
     private LinearLayout motoRowBox, batteryRowBox, linksRowBox;
     private String lastLinksKey;
     private String lastMotoKey = "", lastBatteryKey = "";
-    private Switch voiceSwitch, mapSwitch2, highwaySwitch2;
+    private Switch voiceSwitch, mapSwitch2, highwaySwitch2, tollSwitch2;
     // "Navegar solo con el móvil", cameras and traffic (3-dic)
     private Button phoneButton;
     private LinearLayout radarCard;
@@ -144,6 +144,8 @@ public final class MainActivity extends android.app.Activity {
             service = ((NoodoeService.LocalBinder) binder).getService();
             highwaySwitch.setChecked(service.isAvoidMotorways());
             highwaySwitch2.setChecked(service.isAvoidMotorways());
+            tollSwitch.setChecked(service.isAvoidTolls());
+            tollSwitch2.setChecked(service.isAvoidTolls());
             voiceSwitch.setChecked(service.isVoiceOn());
             handleSharedDestination(getIntent());
             handleRehearsal(getIntent());
@@ -603,8 +605,11 @@ public final class MainActivity extends android.app.Activity {
         statTurns = stat(statsCard, "Giros");
         routeBox.addView(statsCard, Ui.margins(Ui.matchWrap(), 0, dp(10), 0, 0));
         highwayCard = Ui.card(this);
-        highwaySwitch = Ui.switchRow(this, "Evitar autopistas y autovías", false, (b, on) -> setAvoid(on));
+        highwaySwitch = Ui.switchRow(this, AVOID_MOTORWAYS, false, (b, on) -> setAvoid(on));
         highwayCard.addView(highwaySwitch);
+        highwayCard.addView(Ui.divider(this));
+        tollSwitch = Ui.switchRow(this, AVOID_TOLLS, false, (b, on) -> setAvoidTolls(on));
+        highwayCard.addView(tollSwitch);
         routeBox.addView(highwayCard, Ui.margins(Ui.matchWrap(), 0, dp(10), 0, 0));
         saveFavButton = Ui.button(this, "Guardar en favoritos", Ui.I_STAR, Ui.SECONDARY, v -> saveFavourite());
         routeBox.addView(saveFavButton, Ui.margins(Ui.matchWrap(), 0, dp(10), 0, 0));
@@ -1585,8 +1590,11 @@ public final class MainActivity extends android.app.Activity {
         c2.addView(voiceSwitch);
         c2.addView(Ui.divider(this));
         mapSwitch2 = Ui.switchRow(this, "Ver la navegación", prefs.getBoolean("phone_map", false), (b, on) -> setPhoneMap(on)); // in «Pantalla del móvil en marcha»
-        highwaySwitch2 = Ui.switchRow(this, "Evitar autopistas y autovías", false, (b, on) -> setAvoid(on));
+        highwaySwitch2 = Ui.switchRow(this, AVOID_MOTORWAYS, false, (b, on) -> setAvoid(on));
         c2.addView(highwaySwitch2);
+        c2.addView(Ui.divider(this));
+        tollSwitch2 = Ui.switchRow(this, AVOID_TOLLS, false, (b, on) -> setAvoidTolls(on));
+        c2.addView(tollSwitch2);
         c2.addView(Ui.divider(this));
         c2.addView(Ui.listRow(this, Ui.I_CAMERA, Ui.MAGENTA, "Radares y tráfico", "Avisos de radares e incidencias", null, 0, v -> showRadars()));
         if (Build.VERSION.SDK_INT >= 31) { // before Android 12, a tapped map link already offers iBDoe
@@ -1613,6 +1621,9 @@ public final class MainActivity extends android.app.Activity {
 
         LinearLayout c4 = Ui.card(this);
         c4.addView(Ui.listRow(this, Ui.I_FILE, Ui.CYAN, "Instrucciones de uso", "En la web de iBDoe", null, 0, v -> openWeb("instrucciones.html")));
+        c4.addView(Ui.divider(this));
+        c4.addView(Ui.listRow(this, Ui.I_FILE, Ui.CYAN, "Novedades de cada versión", "Tienes la " + BuildConfig.VERSION_NAME.replace("-dev", ""), null, 0,
+                v -> openWeb("versiones.html")));
         c4.addView(Ui.divider(this));
         c4.addView(Ui.listRow(this, Ui.I_INFO, Ui.CYAN, "Privacidad y condiciones", "Qué hace la app con tus datos", null, 0, v -> showLegal()));
         c4.addView(Ui.divider(this));
@@ -1954,6 +1965,8 @@ public final class MainActivity extends android.app.Activity {
         }
         sync(highwaySwitch, s.isAvoidMotorways());
         sync(highwaySwitch2, s.isAvoidMotorways());
+        sync(tollSwitch, s.isAvoidTolls());
+        sync(tollSwitch2, s.isAvoidTolls());
         sync(voiceSwitch, s.isVoiceOn());
         sync(radarSwitch, s.isRadarOn());
         sync(sectionSwitch, s.isRadarSections());
@@ -2097,8 +2110,17 @@ public final class MainActivity extends android.app.Activity {
         return m < 60 ? m + " min" : String.format(Locale.US, "%d h %02d min", m / 60, m % 60);
     }
 
+    /** For a ride on ordinary roads: all motorways, toll or not. */
+    static final String AVOID_MOTORWAYS = "Evitar autovías y autopistas";
+    /** To get somewhere by the autovía without ever paying: only the toll roads. */
+    static final String AVOID_TOLLS = "Evitar peajes";
+
     private void setAvoid(boolean on) {
         if (service != null && service.isAvoidMotorways() != on) service.setAvoidMotorways(on);
+    }
+
+    private void setAvoidTolls(boolean on) {
+        if (service != null && service.isAvoidTolls() != on) service.setAvoidTolls(on);
     }
 
     private void setPhoneMap(boolean on) {

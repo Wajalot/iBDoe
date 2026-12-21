@@ -38,10 +38,12 @@ final class LiveRouter {
         String roundabouts;
         /** Speed limits of OSM left out as doubtful (for the log), or null. */
         String limits;
+        /** Metres of the route on toll roads (toll=yes) and on motorways (highway=motorway|motorway_link). */
+        double tollMetres, motorwayMetres;
     }
 
     private final File profileDir, segmentDir;
-    private final boolean avoidMotorways;
+    private final boolean avoidMotorways, avoidTolls;
     /** Closed streets in force (only those to avoid matter here). */
     private List<Closures.Closure> closures = new ArrayList<>();
     /** Spanish rule for the speed limits of OSM (see waysOf). */
@@ -61,17 +63,39 @@ final class LiveRouter {
     }
 
     LiveRouter(File profileDir, File segmentDir, boolean avoidMotorways) {
+        this(profileDir, segmentDir, avoidMotorways, false);
+    }
+
+    /**
+     * avoidMotorways: motorways (autovías and autopistas, toll or not) cost ten times more, for a ride on ordinary roads; avoidTolls:
+     * toll roads are left out, motorways without a toll are fine (to get to work by the autovía but never pay).
+     */
+    LiveRouter(File profileDir, File segmentDir, boolean avoidMotorways, boolean avoidTolls) {
         this.profileDir = profileDir;
         this.segmentDir = segmentDir;
         this.avoidMotorways = avoidMotorways;
+        this.avoidTolls = avoidTolls;
+    }
+
+    /**
+     * The options of the profile for BRouter (its %avoid_motorways% and %avoid_toll%, as the server's "profile:" parameters), or null
+     * with none. Numbers: BRouter reads them as such ("true" is refused). Its profile cache tells the sets of options apart.
+     */
+    static java.util.Map<String, String> profileOptions(boolean avoidMotorways, boolean avoidTolls) {
+        if (!avoidMotorways && !avoidTolls) return null;
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        if (avoidMotorways) m.put("avoid_motorways", "1");
+        if (avoidTolls) m.put("avoid_toll", "1");
+        return m;
     }
 
     /** Copies the bundled profile and its lookup table next to each other (BRouter reads them from files). */
     static void installProfile(android.content.Context ctx, File profileDir) throws IOException {
         profileDir.mkdirs();
         copyRaw(ctx, R.raw.bro_moto, new File(profileDir, "moto.brf"));
-        copyRaw(ctx, R.raw.bro_moto_nohw, new File(profileDir, "moto-nohw.brf"));
         copyRaw(ctx, R.raw.bro_lookups, new File(profileDir, "lookups.dat"));
+        //noinspection ResultOfMethodCallIgnored
+        new File(profileDir, "moto-nohw.brf").delete(); // the profile without motorways of before 0.49: now an option of this one
     }
 
     private static void copyRaw(android.content.Context ctx, int id, File to) throws IOException {
@@ -151,7 +175,8 @@ final class LiveRouter {
         long t0 = System.currentTimeMillis();
         try {
             RoutingContext rc = new RoutingContext();
-            rc.localFunction = new File(profileDir, avoidMotorways ? "moto-nohw.brf" : "moto.brf").getAbsolutePath();
+            rc.localFunction = new File(profileDir, "moto.brf").getAbsolutePath();
+            rc.keyValues = profileOptions(avoidMotorways, avoidTolls);
             rc.turnInstructionMode = 3; // voice hints with roundabout exit numbers (no street names)
             rc.memoryclass = 64;
             if (nogos != null && nogos.length > 0) {
@@ -182,6 +207,8 @@ final class LiveRouter {
             int[][] turns = turnsOf(gpx, r.route);
             Ways ways = waysOf(track.aggregateMessages(), r.route, spain);
             r.route.limits = ways.limits;
+            r.tollMetres = ways.tollMetres;
+            r.motorwayMetres = ways.motorwayMetres;
             if (ways.doubtfulFifty > 0) r.limits = String.format(java.util.Locale.US,
                     "speed limits: OSM's 50 left out on %.0f m with one lane each way (30 in Spanish towns unless a sign says otherwise)", ways.doubtfulFifty);
             r.route.rings = ways.rings.isEmpty() ? null : ways.rings.toArray(new double[0][]);
@@ -336,6 +363,8 @@ final class LiveRouter {
         double[][] limits;
         /** Metres where a 50 of OSM was left out as doubtful. */
         double doubtfulFifty;
+        /** Metres on toll roads and on motorways (the profile names both tags, so BRouter keeps them in the messages). */
+        double tollMetres, motorwayMetres;
     }
 
     private static final Pattern MAXSPEED = Pattern.compile("(?:^| )maxspeed=(\\d+)(?: |$)");
@@ -401,6 +430,8 @@ final class LiveRouter {
                 w.doubtfulFifty += end - prevEnd;
             }
             if (kmh > 0) anyLimit = true;
+            if (tags.contains(" toll=yes ")) w.tollMetres += end - prevEnd;
+            if (tags.contains(" highway=motorway ") || tags.contains(" highway=motorway_link ")) w.motorwayMetres += end - prevEnd;
             limits.add(new double[]{end, kmh});
             prevEnd = end;
         }

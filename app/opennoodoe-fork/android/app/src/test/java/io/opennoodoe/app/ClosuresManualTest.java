@@ -30,7 +30,6 @@ public class ClosuresManualTest {
         File profiles = Files.createTempDirectory("profiles").toFile();
         String raw = "src/main/res/raw/";
         Files.copy(Paths.get(raw + "bro_moto.brf"), new File(profiles, "moto.brf").toPath());
-        Files.copy(Paths.get(raw + "bro_moto_nohw.brf"), new File(profiles, "moto-nohw.brf").toPath());
         Files.copy(Paths.get(raw + "bro_lookups.dat"), new File(profiles, "lookups.dat").toPath());
         return new LiveRouter(profiles, new File(seg), true);
     }

@@ -18,7 +18,6 @@ public class GpxPlanManualTest {
         File profiles = Files.createTempDirectory("profiles").toFile();
         String raw = "src/main/res/raw/";
         Files.copy(Paths.get(raw + "bro_moto.brf"), new File(profiles, "moto.brf").toPath());
-        Files.copy(Paths.get(raw + "bro_moto_nohw.brf"), new File(profiles, "moto-nohw.brf").toPath());
         Files.copy(Paths.get(raw + "bro_lookups.dat"), new File(profiles, "lookups.dat").toPath());
         GpxRoute g = GpxRoute.parse(new String(Files.readAllBytes(Paths.get(gpxPath)), "UTF-8"));
         System.out.printf("GPX '%s': %d points, %.1f km, track=%s, named=%d%n", g.name, g.lat.length, g.length() / 1000, g.fromTrack, g.named.size());
