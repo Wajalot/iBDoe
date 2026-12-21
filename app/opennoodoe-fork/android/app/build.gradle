@@ -49,11 +49,11 @@ android {
         // Own package since 20-dic (lite48, the first APK for other riders): io.opennoodoe.app was the namespace of the upstream
         // project. The Java package stays io.opennoodoe.app.
         applicationId "eu.ibarra.ibdoe"
-        minSdk 23
+        minSdk 24   // Play asks for 24 or later (its automatic protection); Android 6 is left out
         targetSdk 36
         // One number per delivery (0.48 = lite48). It has to grow with every APK, or Android refuses to install it over the last one.
-        versionCode 50
-        versionName "0.50"
+        versionCode 51
+        versionName "0.51"
         buildConfigField "String", "CONTACT_TELEGRAM", contactField("telegram", /[A-Za-z][A-Za-z0-9_]{4,31}/)
         buildConfigField "String", "CONTACT_EMAIL", contactField("email", /[^@\s"<>\\]+@[^@\s"<>\\]+\.[A-Za-z]{2,}/)
         buildConfigField "String", "CONTACT_PAYPAL", contactField("paypal", /[^@\s"<>\\]+@[^@\s"<>\\]+\.[A-Za-z]{2,}/)
