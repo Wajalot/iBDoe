@@ -26,6 +26,21 @@ if (signingPath != null) {
     releaseSigning.setProperty("storeFile", keyStore.absolutePath)
 }
 
+// The author's contact (Telegram, e-mail, PayPal) for Ajustes and for sharing the log: from an ignored local file next to this
+// project. Without it the fields are empty and the app sends people to the web page instead.
+def contact = new Properties()
+def contactFile = rootProject.file("contacto.properties")
+if (contactFile.isFile()) {
+    contactFile.withReader("UTF-8") { contact.load(it) }
+}
+def contactField = { String key, String pattern ->
+    def value = contact.getProperty(key, "").trim()
+    if (!value.isEmpty() && !(value ==~ pattern)) {
+        throw new GradleException("contacto.properties: " + key + " does not look right.")
+    }
+    return "\"" + value + "\""
+}
+
 android {
     namespace "io.opennoodoe.app"
     compileSdk 36
@@ -37,8 +52,11 @@ android {
         minSdk 23
         targetSdk 36
         // One number per delivery (0.48 = lite48). It has to grow with every APK, or Android refuses to install it over the last one.
-        versionCode 49
-        versionName "0.49"
+        versionCode 50
+        versionName "0.50"
+        buildConfigField "String", "CONTACT_TELEGRAM", contactField("telegram", /[A-Za-z][A-Za-z0-9_]{4,31}/)
+        buildConfigField "String", "CONTACT_EMAIL", contactField("email", /[^@\s"<>\\]+@[^@\s"<>\\]+\.[A-Za-z]{2,}/)
+        buildConfigField "String", "CONTACT_PAYPAL", contactField("paypal", /[^@\s"<>\\]+@[^@\s"<>\\]+\.[A-Za-z]{2,}/)
 
         testInstrumentationRunner "android.test.InstrumentationTestRunner"
     }

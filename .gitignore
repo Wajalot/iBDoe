@@ -43,6 +43,8 @@ brouter/genesc.py
 brouter/rutas/
 # La web de ibdoe.ibarra.eu: va en la copia privada (lleva datos de contacto)
 web/
+# Telegram, correo y PayPal del autor que lleva el APK: copia privada (sin él, la app manda a la web)
+app/opennoodoe-fork/android/contacto.properties
 # Ficheros de los ensayos (rutas y mapas de prueba): solo en la versión debug, nunca en el APK del grupo
 app/opennoodoe-fork/android/app/src/debug/res/raw/
 app/opennoodoe-fork/android/app/src/test/resources/route_pc.gpx

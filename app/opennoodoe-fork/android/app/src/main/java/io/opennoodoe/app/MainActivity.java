@@ -1616,8 +1616,18 @@ public final class MainActivity extends android.app.Activity {
         batteryRowBox.setOrientation(LinearLayout.VERTICAL);
         c3.addView(batteryRowBox);
         c3.addView(Ui.divider(this));
-        c3.addView(Ui.listRow(this, Ui.I_SHARE, Ui.CYAN, "Compartir el registro", "La última navegación y el final del log", null, 0, v -> shareNavLog()));
+        c3.addView(Ui.listRow(this, Ui.I_SHARE, Ui.CYAN, "Compartir el registro", Contact.telegram() != null
+                ? "La última navegación, por Telegram a @" + Contact.telegram() : "La última navegación y el final del log", null, 0, v -> shareNavLog()));
         p.addView(c3);
+
+        p.addView(Ui.section(this, "Contacto"));
+        LinearLayout c5 = Ui.card(this);
+        String tg = Contact.telegram();
+        c5.addView(Ui.listRow(this, Ui.I_SEND, Ui.CYAN, "Contacto", tg != null ? "Telegram @" + tg + " o correo" : "En la web de iBDoe", null, 0,
+                v -> showContact()));
+        c5.addView(Ui.divider(this));
+        c5.addView(Ui.listRow(this, Ui.I_HEART, Ui.MAGENTA, "Donar", "Voluntario: la app es la misma para todos", null, 0, v -> showDonate()));
+        p.addView(c5);
 
         LinearLayout c4 = Ui.card(this);
         c4.addView(Ui.listRow(this, Ui.I_FILE, Ui.CYAN, "Instrucciones de uso", "En la web de iBDoe", null, 0, v -> openWeb("instrucciones.html")));
@@ -1678,12 +1688,92 @@ public final class MainActivity extends android.app.Activity {
     /** The web of iBDoe: instructions, privacy policy, terms of use and licences. */
     static final String WEB = "https://ibdoe.ibarra.eu/";
 
-    void openWeb(String page) {
+    void openWeb(String page) { openLink(WEB + page); }
+
+    void openLink(String url) {
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(WEB + page)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (android.content.ActivityNotFoundException none) {
-            Toast.makeText(this, "No hay navegador para abrir " + WEB + page, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "No hay navegador para abrir " + url, Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** Telegram and e-mail of the author. A build without them (see Contact) shows the contact part of the web. */
+    private void showContact() {
+        String tg = Contact.telegram(), mail = Contact.email();
+        if (tg == null && mail == null) { openWeb("#contacto"); return; }
+        StringBuilder text = new StringBuilder("Para dudas, ideas o fallos. Si es un fallo, manda también el registro: Ajustes → Compartir el registro.\n");
+        if (tg != null) text.append("\nTelegram: @").append(tg);
+        if (mail != null) text.append("\nCorreo: ").append(mail);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("Contacto").setMessage(text);
+        if (tg != null) b.setPositiveButton("Telegram", (d, w) -> openLink(Contact.telegramUrl(tg)));
+        if (mail != null) b.setNeutralButton("Correo", (d, w) -> writeEmail(mail));
+        b.setNegativeButton("Cerrar", null).show();
+    }
+
+    private void writeEmail(String mail) {
+        Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + mail));
+        i.putExtra(Intent.EXTRA_SUBJECT, "iBDoe " + BuildConfig.VERSION_NAME);
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException none) {
+            Toast.makeText(this, "No hay app de correo. La dirección es " + mail, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Donations, always voluntary. PayPal's donate button costs the author a fee; money sent from PayPal to the account as
+     * «Amigos y familiares» arrives whole (from the balance or a bank account), so the dialog says how and copies the address.
+     */
+    private void showDonate() {
+        String pp = Contact.paypal();
+        if (pp == null) { openWeb("condiciones.html#donar"); return; }
+        boolean paypalApp = installed("com.paypal.android.p2pmobile");
+        String text = "iBDoe es gratis, sin anuncios ni funciones de pago, y la app es la misma para todos. Si te sirve y quieres apoyar "
+                + "el proyecto, se agradece.\n\n"
+                + "Para que no se quede nada por el camino, desde la app o la web de PayPal: Enviar, este correo y «Amigos y familiares»:\n\n"
+                + pp + "\n\n"   // on a line of its own: Android would break the address at its dot
+                + "Con tu saldo de PayPal o tu cuenta bancaria llega entero; con tarjeta, PayPal te cobra la comisión a ti.\n\n"
+                + "Con el botón de donar de PayPal (también con tarjeta y sin cuenta), PayPal se queda una comisión: de 5 €, unos 50 céntimos.";
+        new AlertDialog.Builder(this).setTitle("Donar").setMessage(text)
+                .setPositiveButton(paypalApp ? "Copiar y abrir PayPal" : "Copiar el correo", (d, w) -> copyForPaypal(pp, paypalApp))
+                .setNeutralButton("Botón de donar", (d, w) -> openLink(Contact.donateUrl(pp)))
+                .setNegativeButton("Cerrar", null).show();
+    }
+
+    private void copyForPaypal(String pp, boolean openPaypal) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("PayPal", pp));
+            // our own copy: offerClipboard() must not read it back when the app comes to the front again
+            android.content.ClipDescription desc = cm.getPrimaryClipDescription();
+            if (Build.VERSION.SDK_INT >= 26 && desc != null) prefs.edit().putLong("clip_stamp", desc.getTimestamp()).apply();
+            prefs.edit().putString("clip_seen", pp).apply();
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "No se pudo copiar. La dirección es " + pp, Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Correo copiado: en PayPal, Enviar y pégalo.", Toast.LENGTH_LONG).show();
+        if (!openPaypal) return;
+        Intent open = getPackageManager().getLaunchIntentForPackage("com.paypal.android.p2pmobile");
+        if (open != null) {
+            try { startActivity(open); } catch (android.content.ActivityNotFoundException ignored) { }
+        }
+    }
+
+    private boolean installed(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException none) {
+            return false;
+        }
+    }
+
+    /** The first Telegram app installed (Contact.TELEGRAM_APPS), or null. */
+    private String telegramApp() {
+        for (String pkg : Contact.TELEGRAM_APPS) if (installed(pkg)) return pkg;
+        return null;
     }
 
     private void showLegal() {
@@ -2689,8 +2779,26 @@ public final class MainActivity extends android.app.Activity {
                     send.setType("application/zip");
                     send.putExtra(Intent.EXTRA_STREAM, LogShareProvider.uriFor(this, zip));
                     send.putExtra(Intent.EXTRA_SUBJECT, zip.getName());
+                    send.putExtra(Intent.EXTRA_TEXT, "Registro de iBDoe " + BuildConfig.VERSION_NAME);
                     send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(send, "Compartir registro"));
+                    // By default, to the author by Telegram. Android lets no app pick the chat inside Telegram: Telegram opens
+                    // its own list with the file, and the dialog says which chat to choose.
+                    String tg = Contact.telegram(), app = tg == null ? null : telegramApp();
+                    if (app == null) { startActivity(Intent.createChooser(send, "Compartir registro")); return; }
+                    new AlertDialog.Builder(this).setTitle("Compartir el registro")
+                            .setMessage("Se abre Telegram con el registro: elige el chat de @" + tg + " (si no sale en la lista, búscalo arriba) "
+                                    + "y envíalo, con dos líneas de lo que pasó y a qué hora.\n\n"
+                                    + "Lleva las posiciones de tu última navegación: mándalo solo si te parece bien.")
+                            .setPositiveButton("Telegram", (d, w) -> {
+                                Intent viaTelegram = new Intent(send).setPackage(app);
+                                try {
+                                    startActivity(viaTelegram);
+                                } catch (android.content.ActivityNotFoundException gone) {
+                                    startActivity(Intent.createChooser(send, "Compartir registro"));
+                                }
+                            })
+                            .setNeutralButton("Otra app", (d, w) -> startActivity(Intent.createChooser(send, "Compartir registro")))
+                            .setNegativeButton("Cancelar", null).show();
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> Toast.makeText(this, "No se pudo preparar el registro: " + error.getMessage(), Toast.LENGTH_LONG).show());
