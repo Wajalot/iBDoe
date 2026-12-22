@@ -1,12 +1,14 @@
 # Material de Kymco/Noodoe (APK oficial y su decompilado): solo análisis local, no se redistribuye.
 analisis/apk-oficial/
 analisis/decompilado/
+analisis/manual-taller/
 # Clones de repositorios ajenos (tienen su propio git)
 referencias/
 # Capturas, pruebas con la moto y transcripciones: llevan datos personales y de la pantalla. Solo locales.
 analisis/capturas/
 analisis/pruebas/
 analisis/transcripcion/
+analisis/banco/
 analisis/jadx.log
 # APK de entrega y compilación
 entregas/
